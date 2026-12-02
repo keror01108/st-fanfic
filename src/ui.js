@@ -1,6 +1,6 @@
 // Panel: overlay, bar, list, events, menu entries and start-up
 import { DEFAULT_PROMPTS, defaultSettings, MODES, MODULE, SITES } from './config.js';
-import { $id, chatKey, clampInt, ctx, esc, getSettings, hasChat, resolvedTranslation, saveSettings } from './core.js';
+import { $id, capText, chatKey, clampInt, ctx, esc, getSettings, hasChat, resolvedTranslation, saveSettings } from './core.js';
 import { hooks, listPages, secOpen, taskState, ui, workSecClosed, workSecOpen } from './state.js';
 import { loadBookEntries, presetChoice, presetPicks, readPresetBlocks, WI_MODES } from './gather.js';
 import {
@@ -28,13 +28,15 @@ import {
     saveChatStoreSoon,
     saveConflict,
     saveFailed,
+    startWorkAnew,
     STATUSES,
     storeError,
     storeState,
     syncListing,
     touchWork,
-    unsavedWithoutCopy,
+    unsavedChanges,
     warnNotSaved,
+    workFileMissing,
     workOf,
     writtenChapters,
 } from './store.js';
@@ -69,7 +71,7 @@ import {
     startEditFic,
     startEditPart,
 } from './ui-edit.js';
-import { renderWork, renderWorkLower, scheduleWorkRedraw } from './ui-work.js';
+import { fillWorkSection, renderWork, renderWorkLower, scheduleWorkRedraw } from './ui-work.js';
 import {
     confirmBox,
     loadModelsInto,
@@ -123,7 +125,7 @@ function buildOverlay() {
         const d = e.target;
         if (d?.dataset?.sec) { if (d.open) secOpen.add(d.dataset.sec); else secOpen.delete(d.dataset.sec); }
         if (d?.dataset?.wsec) {
-            if (d.open) { workSecOpen.add(d.dataset.wsec); workSecClosed.delete(d.dataset.wsec); }
+            if (d.open) { workSecOpen.add(d.dataset.wsec); workSecClosed.delete(d.dataset.wsec); fillWorkSection(d); }
             else { workSecOpen.delete(d.dataset.wsec); workSecClosed.add(d.dataset.wsec); }
         }
     }, true);
@@ -371,7 +373,7 @@ function renderBar() {
     bar.innerHTML = `
         <select id="stff_mode" title="${esc(MODES[ui.selMode].hint)}" aria-label="생성 모드">${Object.entries(MODES).map(([k, m]) => `<option value="${k}" ${k === ui.selMode ? 'selected' : ''}>${m.label}</option>`).join('')}</select>
         <select id="stff_count" title="한 번에 만들 작품 수" aria-label="한 번에 만들 작품 수">${counts.map(n => `<option value="${n}" ${n === cur ? 'selected' : ''}>${n}편</option>`).join('')}</select>
-        <input id="stff_topic" type="text" maxlength="500" aria-label="주제나 요청 (선택)" placeholder="주제/요청 (선택) — 예: 현대 AU 위주, 조연 커플링" value="${esc(ui.topicText)}">
+        <input id="stff_topic" type="text" aria-label="주제나 요청 (선택)" placeholder="주제/요청 (선택) — 예: 현대 AU 위주, 조연 커플링" value="${esc(ui.topicText)}">
         ${busy ? busyHtml() : `<button class="stff-primary" data-act="generate" ${hasChat() ? '' : 'disabled'}><i class="fa-solid fa-wand-magic-sparkles"></i> 목록 생성</button>`}
         ${!busy && untranslated ? `<button data-act="translate" title="번역 안 된 작품 ${untranslated}편 번역"><i class="fa-solid fa-language"></i> 번역 ${untranslated}</button>` : ''}
         <span class="stff-bar-info" title="${esc(MODES[ui.selMode].hint)}">${count}편</span>
@@ -424,6 +426,12 @@ async function openWork(id) {
             return;
         }
         if (findFic(id) !== f || ui.view !== 'list') return;
+        if (!f.work && workFileMissing(f)) {
+            // the link to its file stays unless the user chooses to start it again
+            const anew = await confirmBox(`"${f.title}"의 본문 파일을 서버에서 찾지 못했어요. 잠깐 서버에 닿지 않은 것일 수도 있어요.\n\n빈 상태로 새로 시작할까요? 취소하면 그대로 두고, 다음에 열 때 다시 찾아봐요.`);
+            if (!anew || findFic(id) !== f || ui.view !== 'list') return;
+            startWorkAnew(f);
+        }
     }
     ui.openFicId = id;
     ui.editing = null;
@@ -485,6 +493,7 @@ async function onWorkAction(act, el) {
             return;
         }
         case 'ed-cancel':
+            if (editingChanged() && !(await confirmBox('고치던 내용을 저장하지 않고 닫을까요?'))) return;
             ui.editing = null;
             renderWorkLower();
             return;
@@ -530,6 +539,7 @@ async function onWorkAction(act, el) {
             renderWork();
             return;
         case 'w-brief':
+            if (w.brief.trim() && (!(await confirmBox('지금 원작 자료 요약을 지우고 새로 만들까요?')) || !stillHere())) return;
             await workTask(f, 'brief', '원작 자료 정리 중', (signal, same) => makeBrief(f, signal, same));
             return;
         case 'w-outline':
@@ -543,6 +553,7 @@ async function onWorkAction(act, el) {
             await workTask(f, 'part', '쓰는 중', (signal, same) => writePart(f, ci, {}, signal, same));
             return;
         case 'w-redo':
+            if (!(await confirmBox('이 화의 마지막 부분을 지우고 다시 쓸까요?')) || !stillHere()) return;
             await workTask(f, 'part', '쓰는 중', (signal, same) => writePart(f, ci, { redo: true }, signal, same));
             return;
         case 'w-end':
@@ -666,7 +677,10 @@ async function onClick(e) {
             toastr.success('작품 정보를 고쳤어요.');
             return;
         }
-        case 'ef-cancel': closeEditFic(); return;
+        case 'ef-cancel':
+            if (editFicChanged() && !(await confirmBox('고치던 내용을 저장하지 않고 닫을까요?'))) return;
+            closeEditFic();
+            return;
         case 'save-retry': {
             el.disabled = true;
             const ok = await saveChatStoreNow();
@@ -783,7 +797,7 @@ async function onClick(e) {
             const f = findFic(el.dataset.id);
             const h = openHandle();
             const site = ui.selSite;
-            if (f && writtenChapters(f) && !(await confirmBox(`"${f.title}"을(를) 지울까요? 쓴 본문과 댓글도 같이 지워져요.`))) return;
+            if (!f || !(await confirmBox(writtenChapters(f) ? `"${f.title}"을(를) 지울까요? 쓴 본문과 댓글도 같이 지워져요.` : `"${f.title}"을(를) 목록에서 지울까요?`))) return;
             if (!handleIsOpen(h)) { toastr.warning('묻는 동안 다른 채팅이 열려서 지우지 않았어요.'); return; }
             const id = el.dataset.id;
             removeFics(site, x => x.id === id, h);
@@ -806,6 +820,7 @@ async function onClick(e) {
             const choice = presetChoice();
             const blocks = readPresetBlocks(choice);
             if (!choice || !blocks) return;
+            if (act === 'pre-none' && presetPicks(choice.key).size && !(await confirmBox('고른 프리셋 토글을 모두 해제할까요?'))) return;
             getSettings().presetPicks[choice.key] = act === 'pre-none' ? [] : blocks.filter(b => !b.history && b.enabled && b.content.trim()).map(b => b.id);
             saveSettings();
             rerenderSettingsKeepScroll();
@@ -822,6 +837,7 @@ async function onClick(e) {
         case 'wi-none':
         case 'wi-enabled': {
             const book = el.dataset.book;
+            if (act === 'wi-none' && getChatStore()?.wi?.picks?.[book]?.length && !(await confirmBox(`"${book}"에서 고른 항목을 모두 해제할까요?`))) return;
             const entries = await loadBookEntries(book);
             const uids = act === 'wi-none' ? [] : entries.filter(x => act === 'wi-all' || !x.disable).map(x => x.uid);
             setBookPicks(book, uids);
@@ -905,7 +921,7 @@ function onInput(e) {
         return;
     }
     if (t.dataset.w !== undefined) {
-        applyWorkField(t, false);
+        applyWorkField(t);
         if (t.type === 'number') scheduleWorkRedraw(700);
         return;
     }
@@ -964,31 +980,29 @@ function applySetting(t) {
 }
 
 /** A field of the open work's setup (or its canon brief) changed. */
-function applyWorkField(t, rerender) {
+function applyWorkField(t) {
     const f = findFic(ui.openFicId);
     if (!f || busy?.ficId === f.id) return;
     const w = workOf(f);
     touchWork(f);
     const key = t.dataset.w;
     const d = getSettings().workDefaults;
-    if (key === 'brief') w.brief = t.value;
-    else if (key === 'plot') w.setup.plot = t.value;
+    if (key === 'brief') w.brief = capText(t.value, 'brief');
+    else if (key === 'plot') w.setup.plot = capText(t.value, 'plot');
     else if (key === 'aiChars') w.setup.aiChars = !!t.checked;
     else if (key === 'kind') w.setup.kind = t.value === 'oneshot' ? 'oneshot' : 'series';
     else if (key === 'status') w.setup.status = STATUSES.includes(t.value) ? t.value : 'complete';
     else {
-        const lim = { total: [1, Number.MAX_SAFE_INTEGER], chapterChars: [500, 50000], partChars: [300, 10000], commentCount: [1, 30] }[key];
-        if (!lim) return;
+        if (!['total', 'chapterChars', 'partChars', 'commentCount'].includes(key)) return;
         const n = Number(t.value);
         if (!Number.isFinite(n) || t.value === '') return;
-        w.setup[key] = clampInt(n, lim[0], lim[1], w.setup[key]);
+        w.setup[key] = clampInt(n, 1, Number.MAX_SAFE_INTEGER, w.setup[key]);
         if (key !== 'total') { d[key] = w.setup[key]; saveSettings(); }
     }
     if (w.setup.kind === 'oneshot') w.setup.total = 1;
     else if (key === 'kind' && w.setup.total < 2) w.setup.total = Math.max(2, f.chapters || 2);
     syncListing(f);
     saveChatStoreSoon();
-    if (rerender) { renderWork(); renderBar(); }
 }
 
 // A click is coming: drop a pending lower redraw (the click's own action redraws what it changes)
@@ -1007,7 +1021,8 @@ function applyOutlineField(t) {
         const n = chapterCharsValue(t.value);
         if (n) row.chars = n; else delete row.chars;
     } else {
-        row[t.dataset.wo === 'title' ? 'title' : 'plan'] = t.value;
+        if (t.dataset.wo === 'title') row.title = capText(t.value, 'field');
+        else row.plan = capText(t.value, 'plan');
     }
     saveChatStoreSoon();
 }
@@ -1023,9 +1038,16 @@ async function onChange(e) {
         if (t.dataset.set === 'trDisplay') rerenderView();
         return;
     }
+    if (t.dataset.limit) {
+        const n = Number(t.value);
+        getSettings().limits[t.dataset.limit] = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+        if (!(n > 0)) t.value = '0';
+        saveSettings();
+        return;
+    }
     if (t.dataset.w !== undefined) {
-        if (t.tagName === 'SELECT' || t.type === 'checkbox') { applyWorkField(t, false); setTimeout(() => { renderWork(); renderBar(); }, 0); }
-        else if (t.type === 'number') { applyWorkField(t, false); scheduleWorkRedraw(250); }
+        if (t.tagName === 'SELECT' || t.type === 'checkbox') { applyWorkField(t); setTimeout(() => { renderWork(); renderBar(); }, 0); }
+        else if (t.type === 'number') { applyWorkField(t); scheduleWorkRedraw(250); }
         return;
     }
     if (t.dataset.wo !== undefined) {
@@ -1209,7 +1231,8 @@ function onChatChanged() {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushChatStore(); });
     // data that is neither on the server nor on this device would be lost with the page: the browser asks first
     window.addEventListener('beforeunload', (e) => {
-        if (!unsavedWithoutCopy()) return;
+        if (!unsavedChanges()) return;
+        flushChatStore();   // a save still waiting starts now (the browser asks first, so it has time to finish)
         e.preventDefault();
         e.returnValue = '';
     });

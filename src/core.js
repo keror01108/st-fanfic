@@ -18,6 +18,33 @@ export function truncate(text, n) {
     return Array.from(text.slice(0, n + 1)).slice(0, n).join('') + '…';
 }
 
+/** The user's length limit of one kind of text (⚙ 설정 → 길이 제한). 0 = no limit. */
+export function limitOf(kind) {
+    const n = Number(getSettings().limits?.[kind]);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** Text cut to the user's limit of `kind`, counted in characters (nothing is cut while there is no limit). */
+export function capText(v, kind) {
+    const s = String(v ?? '');
+    const n = limitOf(kind);
+    if (!n || s.length <= n) return s;
+    const chars = Array.from(s);
+    return chars.length <= n ? s : chars.slice(0, n).join('');
+}
+
+/** A list cut to the user's limit of `kind` (number of entries). */
+export function capCount(list, kind) {
+    const n = limitOf(kind);
+    return n ? list.slice(0, n) : list;
+}
+
+/** maxlength="…" for a text field with the user's limit of `kind`, or '' (no limit). */
+export function maxAttr(kind) {
+    const n = limitOf(kind);
+    return n ? `maxlength="${n}"` : '';
+}
+
 export function randomId(len = 10) {
     const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
     let out = '';
@@ -52,7 +79,7 @@ export function getSettings() {
     }
     if (!Array.isArray(s.customApis)) s.customApis = [];
     if (!Array.isArray(s.promptSaves)) s.promptSaves = [];
-    for (const k of ['modelOverrides', 'extMemoryChoice', 'presetPicks', 'prompts', 'promptUse', 'workDefaults']) {
+    for (const k of ['modelOverrides', 'extMemoryChoice', 'presetPicks', 'prompts', 'promptUse', 'workDefaults', 'limits']) {
         if (!s[k] || typeof s[k] !== 'object' || Array.isArray(s[k])) s[k] = {};
     }
     delete s.slopKiller;   // 0.1.0 setting, replaced by useSlopKiller (off unless chosen)

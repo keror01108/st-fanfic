@@ -1,6 +1,6 @@
 // Settings view, prompt editor, world info picker and the API form
 import { DEFAULT_PROMPTS, LANGUAGES, PROMPT_LABELS } from './config.js';
-import { $id, chatKey, ctx, esc, getSettings, hasChat, randomId, saveSettings, truncate } from './core.js';
+import { $id, chatKey, ctx, esc, getSettings, hasChat, limitOf, maxAttr, randomId, saveSettings, truncate } from './core.js';
 import { apiModelCache, hooks, secOpen, ui } from './state.js';
 import {
     currentPresetName,
@@ -170,6 +170,25 @@ function promptModeHtml() {
         ${presetPart}`;
 }
 
+/** 길이 제한: how long what is made or typed may be (0 = no limit), and how long the canon brief is asked to be. */
+function limitsHtml() {
+    const s = getSettings();
+    const row = (key, label, hint = '') => `<label>${label}${hint ? ` <small>${hint}</small>` : ''}</label>
+        <input type="number" min="0" step="1" data-limit="${key}" value="${limitOf(key)}">`;
+    return `<p class="stff-hint">모두 <b>0 = 제한 없음</b>이에요. 정해 두면 새로 만들거나 직접 고칠 때 그보다 긴 글은 잘리고, 입력 칸에도 그만큼만 적을 수 있어요. 이미 저장된 글이나 JSON으로 가져온 작품은 자르지 않아요.</p>
+        <label>원작 자료 요약 분량 <small>AI에게 이 글자 수 안으로 써 달라고 해요 · 0 = 분량을 정하지 않음</small></label>
+        <input type="number" min="0" step="500" data-set="briefChars" value="${esc(s.briefChars)}">
+        ${row('field', '이름·제목 한 칸 (글자)', '작품 제목·작가·원작·시리즈·장르, 태그·관계·등장인물 하나, 화 제목, 댓글 작성자')}
+        ${row('summary', '작품 소개 (글자)')}
+        ${row('tags', '태그·관계·등장인물 개수', '작품 하나에 각각 이만큼까지')}
+        ${row('brief', '원작 자료 요약 (글자)', '직접 적거나 AI가 만든 요약을 보관할 최대 길이')}
+        ${row('plot', '대략적인 전개 (글자)')}
+        ${row('plan', '개요의 화별 계획 (글자)')}
+        ${row('part', '본문 한 부분 (글자)', '번역 포함')}
+        ${row('recap', '이어 쓰기용 요약 (글자)')}
+        ${row('comment', '댓글 하나 (글자)', '번역 포함')}`;
+}
+
 function genRulesHtml() {
     const s = getSettings();
     return `<label>추가 지시 · 작품 모드 <small>작품 모드의 모든 생성(목록·개요·본문·댓글)에 붙어요. 아무 언어나 OK</small></label>
@@ -310,31 +329,33 @@ export async function renderSettings() {
         </select>`;
 
     const refHtml = `
-        <label>읽을 최근 메시지 수</label>
-        <input type="number" min="1" max="10000" data-set="contextMessages" value="${esc(s.contextMessages)}">
+        <label>읽을 최근 메시지 수 <small>0 = 전부</small></label>
+        <input type="number" min="0" data-set="contextMessages" value="${esc(s.contextMessages)}">
         <label>메시지 하나에서 읽을 최대 글자 수 <small>0 = 자르지 않음</small></label>
-        <input type="number" min="0" max="1000000" step="100" data-set="storyMsgChars" value="${esc(s.storyMsgChars)}">
+        <input type="number" min="0" step="100" data-set="storyMsgChars" value="${esc(s.storyMsgChars)}">
         <label class="stff-check"><input type="checkbox" data-set="includeCard" ${s.includeCard ? 'checked' : ''}><span>캐릭터 카드·페르소나 설명 넣기</span></label>
+        <label>카드·페르소나 칸마다 최대 글자 수 <small>0 = 자르지 않음 (설명·성격·시나리오·페르소나 각각)</small></label>
+        <input type="number" min="0" step="100" data-limit="card" value="${limitOf('card')}">
         <label class="stff-check"><input type="checkbox" data-set="excludeSkipNarrator" ${s.excludeSkipNarrator ? 'checked' : ''}><span>내레이터(/sys) 메시지 빼기</span></label>
         <label>메시지에서 빼는 태그 <small>쉼표로 구분, 태그와 안의 내용이 통째로 빠져요</small></label>
         <textarea data-set="excludeTags" rows="3">${esc(s.excludeTags)}</textarea>
         <label>작품 모드에서 쓰는 작품 제목 <small>이 채팅 · 비워 두면 처음 만들 때 정해져요</small></label>
-        <input type="text" id="stff_s_fandom" maxlength="200" ${st ? '' : 'disabled'} placeholder="${st ? '예: 별의 노래' : '채팅을 열어 주세요'}" value="${esc(st?.fandom ?? '')}">`;
+        <input type="text" id="stff_s_fandom" ${maxAttr('field')} ${st ? '' : 'disabled'} placeholder="${st ? '예: 별의 노래' : '채팅을 열어 주세요'}" value="${esc(st?.fandom ?? '')}">`;
 
     const memHtml = `
         <label class="stff-check"><input type="checkbox" data-set="extMemory" ${s.extMemory ? 'checked' : ''}><span>다른 확장의 기억·요약 넣기 (Memoria, Horae 등)</span></label>
         <p class="stff-hint">기억 확장이 실리태번 프롬프트에 넣어 둔 내용을 그대로 읽어요. 넣을 것만 고르세요.</p>
         <div id="stff_mem_list" class="stff-mem-list">불러오는 중…</div>
         <div class="stff-row"><button data-act="mem-refresh"><i class="fa-solid fa-rotate"></i> 새로 고침</button></div>
-        <label>기억 최대 글자 수</label>
-        <input type="number" min="500" max="1000000" step="500" data-set="extMemoryMax" value="${esc(s.extMemoryMax)}">`;
+        <label>기억 최대 글자 수 <small>0 = 자르지 않음</small></label>
+        <input type="number" min="0" step="500" data-set="extMemoryMax" value="${esc(s.extMemoryMax)}">`;
 
     const wiHtml = st
         ? `<label>참고 방식 <small>이 채팅</small></label>
             <select id="stff_s_wimode">${Object.entries(WI_MODES).map(([k, l]) => `<option value="${k}" ${st.wi.mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
             <div class="stff-row"><button data-act="wi-open"><i class="fa-solid fa-book-atlas"></i> 항목 고르기</button><span class="stff-hint">고른 항목 ${wiPickCount()}개</span></div>
-            <label>월드 인포 최대 글자 수</label>
-            <input type="number" min="500" max="1000000" step="500" data-set="wiMaxChars" value="${esc(s.wiMaxChars)}">`
+            <label>월드 인포 최대 글자 수 <small>0 = 자르지 않음</small></label>
+            <input type="number" min="0" step="500" data-set="wiMaxChars" value="${esc(s.wiMaxChars)}">`
         : `<p class="stff-hint">${hasChat() ? '불러오는 중이에요.' : '채팅을 열면 이 채팅에서 참고할 월드 인포를 고를 수 있어요.'}</p>`;
 
     const sz = st ? storeSizes() : null;
@@ -353,6 +374,7 @@ export async function renderSettings() {
         ${section('lang', '<i class="fa-solid fa-language"></i> 언어·번역', langHtml)}
         ${section('pmode', '<i class="fa-solid fa-sliders"></i> 프롬프트 방식', promptModeHtml())}
         ${section('rules', '<i class="fa-solid fa-list-check"></i> 생성 지시', genRulesHtml())}
+        ${section('limits', '<i class="fa-solid fa-ruler-horizontal"></i> 길이 제한', limitsHtml())}
         ${section('pedit', '<i class="fa-solid fa-pen-to-square"></i> 프롬프트 편집', promptEditorHtml())}
         ${section('ref', '<i class="fa-solid fa-scroll"></i> 참고할 채팅', refHtml)}
         ${section('mem', '<i class="fa-solid fa-brain"></i> 장기기억 확장', memHtml)}
@@ -655,7 +677,13 @@ async function inputBox(title, text, value) {
 // ---- prompt editor actions ---------------------------------------------------------
 export async function onPromptAction(act, el) {
     const s = getSettings();
-    if (act === 'pr-reset') { delete s.prompts[ui.prKey]; saveSettings(); rerenderSettingsKeepScroll(); return; }
+    if (act === 'pr-reset') {
+        if (s.prompts[ui.prKey] && !(await confirmBox('이 항목에서 고친 내용을 지우고 기본값으로 되돌릴까요?'))) return;
+        delete s.prompts[ui.prKey];
+        saveSettings();
+        rerenderSettingsKeepScroll();
+        return;
+    }
     if (act === 'pr-resetall') {
         if (!(await confirmBox('수정한 프롬프트를 모두 기본값으로 되돌릴까요? 따로 저장한 프롬프트는 지우지 않고, 적용만 풀어요.'))) return;
         s.prompts = {};

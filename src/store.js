@@ -11,7 +11,18 @@
 // chat, and a save only writes the files that changed — writing a part rewrites one chapter, not the whole work.
 // A branch of a chat starts with its own copy of the data (made the first time the panel is used in it).
 import { MODULE, SITES } from './config.js';
-import { chatKey, clampInt, ctx, currentChatId, getSettings, postBackend, randomId, resolvedTranslation } from './core.js';
+import {
+    capCount,
+    capText,
+    chatKey,
+    clampInt,
+    ctx,
+    currentChatId,
+    getSettings,
+    postBackend,
+    randomId,
+    resolvedTranslation,
+} from './core.js';
 import { hooks } from './state.js';
 
 const FILE_PREFIX = 'stff-';
@@ -63,6 +74,9 @@ function newCache(key, chatId) {
 let cache = newCache(null, null);
 let kept = null;   // data of the chat the last task was started in (opened again as is when that chat is opened again)
 const inFlight = new Map();   // chat → save of it running (a new load of that chat waits for it)
+// data of chats that were left with changes not saved yet (a save waiting, running or failed): kept in memory until it
+// is saved, and opened again as it is when that chat is opened again (not read from the server, which lacks it)
+const held = new Map();
 const SESSION = randomId(10); // this page load (names its copies on this device)
 
 /** 53-bit hash of a text and its length: tells whether a file holds a text without keeping the text itself. */
@@ -154,9 +168,14 @@ export async function ensureStore() {
         if (cache.loading) return cache.loading;
     } else {
         const earlier = cache;
-        // back in the chat of a task that was started there (it may still be running): its data, as the task left it
-        cache = kept && kept.key === key && kept.ready && !kept.dead ? kept : newCache(key, currentChatId());
+        // back in the chat of a task that was started there (it may still be running): its data, as the task left it.
+        // Back in a chat left with changes not saved yet: its data as it was left
+        const waiting = held.get(key);
+        held.delete(key);
+        cache = kept && kept.key === key && kept.ready && !kept.dead ? kept
+            : waiting?.ready && !waiting.dead ? waiting : newCache(key, currentChatId());
         flushSave(earlier);   // a save still waiting for the earlier chat runs now, with its own data
+        if (earlier.key && earlier !== kept && earlier.ready && !earlier.dead && (earlier.saving || earlier.timer || earlier.failedAt)) held.set(earlier.key, earlier);
         if (cache.ready) {
             // a task's results that could not be saved while another chat was open (no pointer there yet)
             if (cache.failedAt) runSave(cache);
@@ -344,7 +363,7 @@ async function adoptOrCopy(c, owner, ownerKey = '') {
  */
 async function copyWork(c, f, made) {
     const head = await readJsonFile(f.workFile);
-    if (!head?.work || typeof head.work !== 'object') { f.workFile = ''; f.written = 0; return; }
+    if (!head?.work || typeof head.work !== 'object') return;   // not there now: it keeps naming the other chat's file (copied when opened and saved)
     const to = workFileName(c.storeId, f.id);
     const work = { ...head.work };
     const mine = new Map();   // copies made → hashText of what they hold
@@ -376,6 +395,23 @@ async function inBatches(items, size, fn) {
     for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(x => fn(x)));
 }
 
+const notFound = new WeakSet();   // works whose own file could not be found (or read as one) the last time they were opened
+
+/** Was the own file of this work not found when it was opened last? */
+export function workFileMissing(f) {
+    return notFound.has(f);
+}
+
+/**
+ * The user chose to start a work whose file could not be found again from nothing. Its file name stays: if the file
+ * turns up again, the next save does not write over it but asks (a conflict).
+ */
+export function startWorkAnew(f) {
+    if (!f || f.work) return;
+    notFound.delete(f);
+    f.work = { setup: defaultSetup(f), brief: '', outline: [], chapters: [] };
+}
+
 /** A file of ours as text and as JSON (null when it does not exist). Throws when it can't be read or is broken. */
 async function readFileBoth(name) {
     const text = await readTextFile(name);
@@ -399,11 +435,11 @@ export async function loadWork(f, c = cache) {
         const { text: headText, json: head } = await readFileBoth(f.workFile);
         if (f.work) return f.work;
         if (head === null || !head.work || typeof head.work !== 'object') {
-            toastr.warning(`"${f.title}"의 본문 파일을 서버에서 찾지 못했어요. 빈 상태로 시작해요.`);
-            f.workFile = '';
-            f.written = 0;
+            // kept as it is: the file may only be out of reach for now (see startWorkAnew)
+            notFound.add(f);
             return null;
         }
+        notFound.delete(f);
         // version 1 kept the chapters inside the work's own file
         const inline = !Array.isArray(head.work.chapterFiles) && Array.isArray(head.work.chapters);
         const names = inline ? [] : (Array.isArray(head.work.chapterFiles) ? head.work.chapterFiles.map(x => String(x ?? '')) : []);
@@ -421,7 +457,7 @@ export async function loadWork(f, c = cache) {
         });
         if (f.work) return f.work;
         const w = cleanWork(inline ? head.work : { ...head.work, chapters: chapters.map(ch => ch ?? { parts: [], done: false, comments: [] }) });
-        if (!w) { f.workFile = ''; return null; }
+        if (!w) { notFound.add(f); return null; }
         f.work = w;
         // what the files hold now (as hashes): an unchanged work is not written again. A version 1 file is written
         // again, in today's layout, with the next save
@@ -481,6 +517,16 @@ function listData(st, sizes = false) {
  * written for another reason).
  */
 const listCore = (st) => JSON.stringify(listData(st));
+
+/** What a file of ours holds now, as hashText (null: no such file; undefined: the server could not be asked). */
+async function serverHash(name) {
+    try {
+        const text = await readTextFile(name);
+        return text === null ? null : hashText(text);
+    } catch {
+        return undefined;
+    }
+}
 
 /**
  * Writes one of our files, unless another tab or device changed it since this one last read or wrote it: then it is
@@ -547,6 +593,21 @@ async function saveWork(c, f) {
         c.missing.delete(key);
         wrote = true;
     }
+    // chapters that became empty (text and comments deleted): their files go once the work's own file no longer names
+    // them. One that another tab or device wrote into meanwhile is not let go: the save stops with a conflict first
+    const gone = [...c.savedWorks.keys()].filter(key => key.startsWith(`${f.id}#`) && !have.has(key));
+    if (!moved && !c.force) {
+        for (const key of gone) {
+            const name = chapterFileName(head, Number(key.slice(f.id.length + 1)));
+            const now = await serverHash(name);
+            if (now === undefined) return false;   // the server could not be asked: tried again with the next save
+            const rec = c.savedWorks.get(key);
+            if (now !== null && now !== rec?.hash && now !== rec?.tried) {
+                c.conflicts.add(name);
+                return false;
+            }
+        }
+    }
     const rest = { ...w };
     delete rest.chapters;
     delete rest.rev;
@@ -562,9 +623,8 @@ async function saveWork(c, f) {
         c.savedWorks.set(f.id, { hash, bytes: r.bytes });
         wrote = true;
     }
-    // chapters that became empty (text and comments deleted): their files go, now that the work's own file no longer names them
-    for (const [key, rec] of [...c.savedWorks]) {
-        if (!key.startsWith(`${f.id}#`) || have.has(key)) continue;
+    for (const key of gone) {
+        const rec = c.savedWorks.get(key);
         c.savedWorks.delete(key);
         if (!moved) c.deletes.set(chapterFileName(head, Number(key.slice(f.id.length + 1))), rec?.hash ?? null);
         wrote = true;
@@ -732,7 +792,21 @@ async function removeQueued(c, everything = false) {
         for (const name of names) if (name && ownedFile(c, name) && !c.deletes.has(name)) c.deletes.set(name, null);
     }
     for (const name of [...c.deletes.keys()]) if (used(name)) c.deletes.delete(name);
-    await inBatches([...c.deletes.keys()], 6, async (name) => { if (await deleteFile(name)) c.deletes.delete(name); });
+    await inBatches([...c.deletes.keys()], 6, async (name) => {
+        // a file whose contents are known is only removed while it still holds them: one written meanwhile by another
+        // tab or device is left in place
+        const known = c.deletes.get(name);
+        if (known != null && !everything) {
+            const now = await serverHash(name);
+            if (now === undefined) return;   // stays queued
+            if (now !== known) {
+                c.deletes.delete(name);
+                if (now !== null) console.warn(`[${MODULE}] ${name} was changed elsewhere after it was let go: left in place`);
+                return;
+            }
+        }
+        if (await deleteFile(name)) c.deletes.delete(name);
+    });
 }
 
 async function runSave(c, pointerToo = false) {
@@ -746,6 +820,7 @@ async function runSave(c, pointerToo = false) {
             const was = c.failedAt;
             c.failedAt = 0;
             c.copyOk = true;
+            if (held.get(c.key) === c && !c.timer) held.delete(c.key);   // saved: nothing to keep in memory for it any more
             await dropLocalCopy(sessionCopyName(c.key));
             if (was) hooks.renderBar();
         } else {
@@ -773,9 +848,9 @@ function flushSave(c) {
     runSave(c);
 }
 
-/** Saves what is waiting now (the page is being hidden or closed). */
+/** Saves what is waiting now, of every chat (the page is being hidden or closed). */
 export function flushChatStore() {
-    flushSave(cache);
+    for (const c of new Set([cache, kept, ...held.values()])) if (c) flushSave(c);
 }
 
 /** Did the last save of this chat's data fail (and nothing has been saved since)? */
@@ -788,9 +863,12 @@ export function saveConflict() {
     return cache.key === chatKey() && cache.conflicts.size > 0;
 }
 
-/** Is there data that is neither on the server nor kept on this device (closing the page would lose it)? */
-export function unsavedWithoutCopy() {
-    return [cache, kept].some(c => c && !c.dead && c.failedAt && !c.copyOk);
+/**
+ * Are there changes that are neither on the server nor kept on this device, so that closing the page could lose them?
+ * A save waiting or still running counts too (until it is done, nothing of them is anywhere else).
+ */
+export function unsavedChanges() {
+    return [cache, kept, ...held.values()].some(c => c && c.ready && !c.dead && (c.timer || c.saving || (c.failedAt && !c.copyOk)));
 }
 
 /**
@@ -1060,26 +1138,32 @@ const CATEGORIES = ['F/F', 'F/M', 'Gen', 'M/M', 'Multi', 'Other'];
 export const STATUSES = ['complete', 'ongoing', 'abandoned'];
 
 const rawList = (v) => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? v.split(/[,，、]/) : []));
-const cleanTag = (x) => String(x ?? '').replace(/^#+/, '').trim().slice(0, 120);
+/** A tag (or a name in a list) without "#"; `limited`: cut to the user's limit of one field (see capText). */
+const cleanTag = (x, limited) => {
+    const t = String(x ?? '').replace(/^#+/, '').trim();
+    return limited ? capText(t, 'field').trim() : t;
+};
 
 /**
  * Tags and their translations, kept index by index: an empty translation stays (the tag is already in the reading
  * language). Translations that don't line up with the tags (another number of them) are dropped.
  */
-function tagPairs(tagsIn, trIn) {
+function tagPairs(tagsIn, trIn, limited = true) {
     const raw = rawList(tagsIn);
     const rawTr = rawList(trIn);
     const aligned = rawTr.length === raw.length;
-    const pairs = raw.map((t, i) => ({ tag: cleanTag(t), tr: aligned ? cleanTag(rawTr[i]) : '' })).filter(x => x.tag).slice(0, 16);
+    let pairs = raw.map((t, i) => ({ tag: cleanTag(t, limited), tr: aligned ? cleanTag(rawTr[i], limited) : '' })).filter(x => x.tag);
+    if (limited) pairs = capCount(pairs, 'tags');
     const tags = pairs.map(x => x.tag);
     const tagsTr = aligned && pairs.some(x => x.tr) ? pairs.map(x => x.tr) : [];
     return { tags, tagsTr };
 }
 
-const strList = (v, max = 30, len = 200) => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? v.split(/[,，、]/) : []))
-    .map(x => String(x ?? '').replace(/^#+/, '').trim().slice(0, len))
-    .filter(Boolean)
-    .slice(0, max);
+/** A list of names or labels (an array, or a string separated by commas). `limited`: the user's limits apply (see capText). */
+const strList = (v, limited = false) => {
+    const list = rawList(v).map(x => cleanTag(x, limited)).filter(Boolean);
+    return limited ? capCount(list, 'tags') : list;
+};
 
 const nonNeg = (v) => {
     const n = Math.round(Number(String(v ?? '').replace(/[^\d.]/g, '')));
@@ -1112,10 +1196,16 @@ function makeStats(f) {
     };
 }
 
-export function normFic(o, site, mode, lang, trLang) {
+/**
+ * A listing from a reply of the model (or a file). `limited`: the user's length limits apply (a new listing); off
+ * for a work put back from an exported file, which keeps everything it had.
+ */
+export function normFic(o, site, mode, lang, trLang, { limited = true } = {}) {
     o = o && typeof o === 'object' ? o : {};
+    const field = (v) => (limited ? capText(String(v ?? '').trim(), 'field') : String(v ?? '')).trim();
+    const summary = (v) => (limited ? capText(String(v ?? '').trim(), 'summary') : String(v ?? '')).trim();
     const rating = RATINGS.includes(String(o.rating ?? '').toUpperCase()) ? String(o.rating).toUpperCase() : 'NR';
-    let warnings = strList(o.warnings, 4).map(w => w.toLowerCase()).filter(w => WARNINGS.includes(w));
+    let warnings = [...new Set(strList(o.warnings).map(w => w.toLowerCase()).filter(w => WARNINGS.includes(w)))];
     if (warnings.length > 1) warnings = warnings.filter(w => w !== 'none');
     if (!warnings.length) warnings = ['none'];
     const status = STATUSES.includes(o.status) ? o.status : 'complete';
@@ -1125,7 +1215,7 @@ export function normFic(o, site, mode, lang, trLang) {
     if (kind === 'oneshot') { chapters = 1; total = 1; }
     if (status === 'complete' && kind === 'series') total = Math.max(total, chapters);
     if (total && total < chapters) total = chapters;
-    const { tags, tagsTr } = tagPairs(o.tags, o.tags_tr);
+    const { tags, tagsTr } = tagPairs(o.tags, o.tags_tr, limited);
     const f = {
         id: randomId(),
         site,
@@ -1133,21 +1223,21 @@ export function normFic(o, site, mode, lang, trLang) {
         lang: lang || '',
         trLang: trLang || '',
         at: Date.now(),
-        title: String(o.title ?? '').trim().slice(0, 300),
-        title_tr: String(o.title_tr ?? '').trim().slice(0, 300),
-        author: String(o.author ?? '').trim().slice(0, 100) || 'anonymous',
-        summary: String(o.summary ?? '').trim().slice(0, 3000),
-        summary_tr: String(o.summary_tr ?? '').trim().slice(0, 3000),
-        fandom: String(o.fandom ?? '').trim().slice(0, 200),
+        title: field(o.title),
+        title_tr: field(o.title_tr),
+        author: field(o.author) || 'anonymous',
+        summary: summary(o.summary),
+        summary_tr: summary(o.summary_tr),
+        fandom: field(o.fandom),
         rating,
         warnings,
-        category: strList(o.category, 6).filter(x => CATEGORIES.includes(x)),
-        relationships: strList(o.relationships, 12, 120),
-        characters: strList(o.characters, 16, 80),
+        category: [...new Set(strList(o.category).filter(x => CATEGORIES.includes(x)))],
+        relationships: strList(o.relationships, limited),
+        characters: strList(o.characters, limited),
         tags,
         tags_tr: tagsTr,
-        series: String(o.series ?? '').trim().slice(0, 200),
-        genre: String(o.genre ?? '').trim().slice(0, 40),
+        series: field(o.series),
+        genre: field(o.genre),
         kind,
         chapters,
         total,
@@ -1193,9 +1283,9 @@ function defaultSetup(f) {
         kind: f.kind,
         total: clampInt(total, 1, Number.MAX_SAFE_INTEGER, 1),
         status: f.status,
-        chapterChars: clampInt(d.chapterChars, 500, 50000, 5000),
-        partChars: clampInt(d.partChars, 300, 10000, 2000),
-        commentCount: clampInt(d.commentCount, 1, 30, 6),
+        chapterChars: clampInt(d.chapterChars, 1, Number.MAX_SAFE_INTEGER, 5000),
+        partChars: clampInt(d.partChars, 1, Number.MAX_SAFE_INTEGER, 2000),
+        commentCount: clampInt(d.commentCount, 1, Number.MAX_SAFE_INTEGER, 6),
         plot: '',
         aiChars: false,      // the outline also decides each chapter's length
     };
@@ -1223,10 +1313,10 @@ export function chapterOf(w, ci) {
 
 export const charCount = (t) => Array.from(String(t ?? '')).length;
 
-/** A chapter length as typed or as the model gave it: 500–50000 characters, 0 = not set. */
+/** A chapter length as typed or as the model gave it: a whole number of characters, 0 = not set. */
 export function chapterCharsValue(v) {
     const n = Math.round(Number(String(v ?? '').replace(/[^\d.]/g, '')));
-    return Number.isFinite(n) && n > 0 ? Math.min(50000, Math.max(500, n)) : 0;
+    return Number.isFinite(n) && n > 0 ? Math.min(n, Number.MAX_SAFE_INTEGER) : 0;
 }
 
 /** Length of chapter `ci`: the one its outline row gives (decided by the model or typed), else the setup's. */
@@ -1268,9 +1358,10 @@ export function touchWork(f) {
     if (f?.work) f.work.rev = (Number(f.work.rev) || 0) + 1;
 }
 
-export const str = (v, max) => String(v ?? '').slice(0, max);
+export const str = (v) => String(v ?? '');
 
-/** A work's setup, notes, chapters and comments with every field checked (from a file of any version). */
+/** A work's setup, notes, chapters and comments with every field checked (from a file of any version). Nothing in it is
+ * shortened: the user's length limits only apply where text is typed or made (see capText). */
 export function cleanWork(w) {
     if (!w || typeof w !== 'object') return null;
     const st = w.setup && typeof w.setup === 'object' ? w.setup : {};
@@ -1278,16 +1369,16 @@ export function cleanWork(w) {
         kind: st.kind === 'oneshot' ? 'oneshot' : 'series',
         total: clampInt(st.total, 1, Number.MAX_SAFE_INTEGER, 1),
         status: STATUSES.includes(st.status) ? st.status : 'complete',
-        chapterChars: clampInt(st.chapterChars, 500, 50000, 5000),
-        partChars: clampInt(st.partChars, 300, 10000, 2000),
-        commentCount: clampInt(st.commentCount, 1, 30, 6),
-        plot: str(st.plot, 20000),
+        chapterChars: clampInt(st.chapterChars, 1, Number.MAX_SAFE_INTEGER, 5000),
+        partChars: clampInt(st.partChars, 1, Number.MAX_SAFE_INTEGER, 2000),
+        commentCount: clampInt(st.commentCount, 1, Number.MAX_SAFE_INTEGER, 6),
+        plot: str(st.plot),
         aiChars: st.aiChars === true,
     };
     if (setup.kind === 'oneshot') setup.total = 1;
     const outline = (Array.isArray(w.outline) ? w.outline : []).filter(x => x && typeof x === 'object')
         .map((x) => {
-            const row = { title: str(x.title, 200), title_tr: str(x.title_tr, 200), plan: str(x.plan, 2000) };
+            const row = { title: str(x.title), title_tr: str(x.title_tr), plan: str(x.plan) };
             const chars = chapterCharsValue(x.chars);
             if (chars) row.chars = chars;
             return row;
@@ -1295,10 +1386,10 @@ export function cleanWork(w) {
     const chapters = (Array.isArray(w.chapters) ? w.chapters : []).map((ch) => {
         if (!ch || typeof ch !== 'object') return { parts: [], done: false, comments: [] };
         const parts = (Array.isArray(ch.parts) ? ch.parts : []).filter(p => p && typeof p.text === 'string' && p.text.trim()).map(p => ({
-            text: str(p.text, 200000),
-            recap: str(p.recap, 600),
+            text: str(p.text),
+            recap: str(p.recap),
             at: Number(p.at) || Date.now(),
-            ...(typeof p.text_tr === 'string' && p.text_tr ? { text_tr: str(p.text_tr, 400000), trLang: str(p.trLang, 60) } : {}),
+            ...(typeof p.text_tr === 'string' && p.text_tr ? { text_tr: str(p.text_tr), trLang: str(p.trLang) } : {}),
         }));
         const comments = (Array.isArray(ch.comments) ? ch.comments : []).filter(x => x && typeof x.body === 'string' && x.body.trim());
         return {
@@ -1307,17 +1398,17 @@ export function cleanWork(w) {
             comments: comments.map((x, k) => {
                 const r = Number(x.reply_to);
                 return {
-                    author: str(x.author, 100) || 'Guest',
-                    body: str(x.body, 4000),
-                    body_tr: str(x.body_tr, 4000),
+                    author: str(x.author) || 'Guest',
+                    body: str(x.body),
+                    body_tr: str(x.body_tr),
                     reply_to: Number.isInteger(r) && r >= 0 && r < k ? r : -1,
-                    time: str(x.time, 60),
-                    trLang: x.body_tr ? str(x.trLang, 60) : '',
+                    time: str(x.time),
+                    trLang: x.body_tr ? str(x.trLang) : '',
                 };
             }),
         };
     });
-    return { setup, brief: str(w.brief, 12000), outline, chapters, rev: 0 };
+    return { setup, brief: str(w.brief), outline, chapters, rev: 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,30 +1443,28 @@ function parseTagLines(text) {
         if (eq > 0) out.push({ tag: l.slice(0, eq), tr: l.slice(eq + 1) });
         else for (const t of l.split(/[,，、]/)) out.push({ tag: t, tr: '' });
     }
-    return out
-        .map(x => ({ tag: x.tag.replace(/^#+/, '').trim().slice(0, 120), tr: x.tr.replace(/^#+/, '').trim().slice(0, 120) }))
-        .filter(x => x.tag)
-        .slice(0, 30);
+    return capCount(out.map(x => ({ tag: cleanTag(x.tag, true), tr: cleanTag(x.tr, true) })).filter(x => x.tag), 'tags');
 }
 
 /** Puts the listing editor's fields in. Returns a problem, or ''. */
 export function editListing(f, d) {
-    const title = str(d.title, 300).trim();
+    const field = (v) => capText(String(v ?? '').trim(), 'field').trim();
+    const title = field(d.title);
     if (!title) return '제목을 비울 수는 없어요.';
     f.title = title;
-    f.author = str(d.author, 100).trim() || f.author;
-    f.fandom = str(d.fandom, 200).trim();
-    f.summary = str(d.summary, 3000).trim();
-    f.series = str(d.series, 200).trim();
-    f.genre = str(d.genre, 40).trim();
+    f.author = field(d.author) || f.author;
+    f.fandom = field(d.fandom);
+    f.summary = capText(String(d.summary ?? '').trim(), 'summary').trim();
+    f.series = field(d.series);
+    f.genre = field(d.genre);
     if (RATINGS.includes(d.rating)) f.rating = d.rating;
-    f.relationships = strList(d.relationships, 12, 120);
-    f.characters = strList(d.characters, 16, 80);
+    f.relationships = strList(d.relationships, true);
+    f.characters = strList(d.characters, true);
     const tags = parseTagLines(d.tags);
     f.tags = tags.map(x => x.tag);
     if ('title_tr' in d) {
-        f.title_tr = str(d.title_tr, 300).trim();
-        f.summary_tr = str(d.summary_tr, 3000).trim();
+        f.title_tr = field(d.title_tr);
+        f.summary_tr = capText(String(d.summary_tr ?? '').trim(), 'summary').trim();
         f.tags_tr = tags.some(x => x.tr) ? tags.map(x => x.tr) : [];
     } else {
         f.tags_tr = [];
@@ -1387,11 +1476,11 @@ export function editListing(f, d) {
 export function editPart(p, d) {
     const text = String(d.text ?? '').replace(/\n{3,}/g, '\n\n').trim();
     if (!text) return '본문을 비울 수는 없어요. 이 부분을 없애려면 "이 부분 지우기"를 눌러 주세요.';
-    p.text = text.slice(0, 200000);
-    p.recap = str(d.recap, 600).trim();
+    p.text = capText(text, 'part');
+    p.recap = capText(String(d.recap ?? '').trim(), 'recap').trim();
     if ('text_tr' in d) {
         const tr = String(d.text_tr ?? '').trim();
-        if (tr) p.text_tr = tr.slice(0, 400000);
+        if (tr) p.text_tr = capText(tr, 'part');
         else { delete p.text_tr; p.trLang = ''; }
     }
     return '';
@@ -1401,11 +1490,11 @@ export function editPart(p, d) {
 export function editComment(x, d) {
     const body = String(d.body ?? '').trim();
     if (!body) return '댓글을 비울 수는 없어요. 없애려면 댓글의 ✕를 눌러 주세요.';
-    x.body = body.slice(0, 4000);
-    x.author = str(d.author, 100).trim() || x.author;
+    x.body = capText(body, 'comment');
+    x.author = capText(String(d.author ?? '').trim(), 'field').trim() || x.author;
     if ('body_tr' in d) {
         const tr = String(d.body_tr ?? '').trim();
-        x.body_tr = tr.slice(0, 4000);
+        x.body_tr = capText(tr, 'comment');
         if (!tr) x.trLang = '';
     }
     return '';

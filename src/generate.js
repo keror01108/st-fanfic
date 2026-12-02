@@ -1,6 +1,6 @@
 // Generation: request pieces, tasks (one at a time, can be stopped), listings, works, comments, translation
 import { LANG_LABEL, langCode, MODULE, SAFETY_RULE, sameLanguage, SITES } from './config.js';
-import { chatKey, clampInt, ctx, esc, getSettings, resolvedLanguage, resolvedTranslation, truncate } from './core.js';
+import { capText, chatKey, clampInt, ctx, esc, getSettings, resolvedLanguage, resolvedTranslation, truncate } from './core.js';
 import { hooks, listPages, taskState, ui } from './state.js';
 import { extractJson, salvageArray, stripThinking } from './parse.js';
 import { bannedPhrasesBlock, buildContextBlock, buildPresetMessages, P } from './gather.js';
@@ -372,7 +372,7 @@ export function generateList() {
         }).filter(f => f.title);
         const st = taskStore();
         const fandom = String(json?.fandom ?? '').trim();
-        if (mode === 'work' && !st.fandom && fandom) st.fandom = fandom.slice(0, 200);
+        if (mode === 'work' && !st.fandom && fandom) st.fandom = capText(fandom, 'field');
         st.lists[site] = [...made, ...(st.lists[site] ?? [])];
         if (handleIsOpen(busy?.data)) listPages.set(`${site}:${mode}`, 1);
         if (!(await saveChatStoreNow(busy?.data ?? undefined)) && busy?.data && handleIsOpen(busy.data)) warnNotSaved(busy.data);
@@ -444,9 +444,9 @@ async function translateFicFields(fics, translation, signal, same) {
         where.forEach(([f, field, k], n) => {
             if (tr[n] === null) { missing.add(f); return; }
             const t = tr[n];
-            if (field === 'title') f.title_tr = t.slice(0, 300);
-            else if (field === 'summary') f.summary_tr = t.slice(0, 3000);
-            else f.tags_tr[k] = t.slice(0, 120);
+            if (field === 'title') f.title_tr = capText(t, 'field');
+            else if (field === 'summary') f.summary_tr = capText(t, 'summary');
+            else f.tags_tr[k] = capText(t, 'field');
         });
         for (const f of batch) {
             if (!f.tags_tr.some(Boolean)) f.tags_tr = [];
@@ -565,7 +565,9 @@ async function workCommon(f) {
 
 /** Canon brief: the chat (and memory / world info) condensed once per work, then reused by every request of it. */
 export async function makeBrief(f, signal, same) {
-    const vars = { ...baseVars(f.site), notes_language: notesLanguage(), max: 3000 };
+    // how long the notes are asked to be (⚙ 설정 → 길이 제한; 0 = no length given)
+    const max = Math.max(0, Math.floor(Number(getSettings().briefChars) || 0));
+    const vars = { ...baseVars(f.site), notes_language: notesLanguage(), max: max || '', length_rule: max ? P('brief_length', { max }) : '' };
     const story = await fromTaskChat('story', buildContextBlock);
     const messages = await assembleMessages('system_brief', vars, [
         `<story_context>\n${story}\n</story_context>`,
@@ -580,7 +582,7 @@ export async function makeBrief(f, signal, same) {
         return t;
     });
     if (!same()) throw chatChangedError();
-    f.work.brief = text.slice(0, 12000);
+    f.work.brief = capText(text, 'brief');
     saveSoon();
 }
 
@@ -622,9 +624,9 @@ export async function makeOutline(f, { addOne = false } = {}, signal, same) {
         if (!Array.isArray(arr)) throw badReply('개요 응답 형식이 맞지 않아요 ("chapters" 목록이 없어요).');
         const got = arr.filter(x => x && typeof x === 'object').map((x) => {
             const row = {
-                title: String(x?.title ?? '').trim().slice(0, 200),
-                title_tr: String(x?.title_tr ?? '').trim().slice(0, 200),
-                plan: String(x?.plan ?? '').trim().slice(0, 2000),
+                title: capText(String(x?.title ?? '').trim(), 'field'),
+                title_tr: capText(String(x?.title_tr ?? '').trim(), 'field'),
+                plan: capText(String(x?.plan ?? '').trim(), 'plan'),
             };
             const chars = aiChars ? chapterCharsValue(x?.chars ?? x?.characters ?? x?.length) : 0;
             if (chars) row.chars = chars;
@@ -665,7 +667,7 @@ function splitRecap(raw) {
     let recap = '';
     const m = /<recap>([\s\S]*?)(?:<\/recap>|$)/i.exec(text);
     if (m) {
-        recap = m[1].trim().slice(0, 600);
+        recap = capText(m[1].trim(), 'recap');
         text = text.slice(0, m.index);
     }
     return { text: text.replace(/\n{3,}/g, '\n\n').trim(), recap };
@@ -706,7 +708,7 @@ export async function writePart(f, ci, { redo = false } = {}, signal, same) {
         return { ...got, cut: cutOff(raw, info) };
     });
     if (!same()) throw chatChangedError();
-    const part = { text, recap, at: Date.now() };
+    const part = { text: capText(text, 'part'), recap, at: Date.now() };
     if (redo && ch.parts.length) ch.parts[ch.parts.length - 1] = part;
     else ch.parts.push(part);
     // a reply cut off by the token limit, or far shorter than asked for, does not end the chapter: it stays open
@@ -766,7 +768,7 @@ export async function makeComments(f, ci, signal, same) {
     const kept = new Map();
     const made = [];
     arr.forEach((x, k) => {
-        const body = String(x?.body ?? '').trim().slice(0, 4000);
+        const body = capText(String(x?.body ?? '').trim(), 'comment');
         if (!x || typeof x !== 'object' || !body) return;
         const r = Number(x.reply_to);
         let reply = -1;
@@ -776,11 +778,11 @@ export async function makeComments(f, ci, signal, same) {
         }
         kept.set(startAt + k, startAt + made.length);
         made.push({
-            author: String(x.author ?? '').trim().slice(0, 100) || 'Guest',
+            author: capText(String(x.author ?? '').trim(), 'field') || 'Guest',
             body,
-            body_tr: sameCall ? String(x.body_tr ?? '').trim().slice(0, 4000) : '',
+            body_tr: sameCall ? capText(String(x.body_tr ?? '').trim(), 'comment') : '',
             reply_to: reply,
-            time: String(x.time ?? '').trim().slice(0, 60),
+            time: String(x.time ?? '').trim(),
             trLang: sameCall && typeof x.body_tr === 'string' ? translation : '',
         });
     });
@@ -795,7 +797,7 @@ export async function makeComments(f, ci, signal, same) {
         if (!same()) throw chatChangedError();
         made.forEach((x, k) => {
             if (tr[k] === null) return;   // missing from the reply: shown in the original
-            x.body_tr = tr[k].slice(0, 4000);
+            x.body_tr = capText(tr[k], 'comment');
             x.trLang = translation;
         });
         markChapter(f, ci);
@@ -821,7 +823,7 @@ export async function translateChapter(f, ci, signal, same) {
             return t;
         });
         if (!same()) throw chatChangedError();
-        p.text_tr = text;
+        p.text_tr = capText(text, 'part');
         p.trLang = translation;
         markChapter(f, ci);
         saveSoon();
@@ -841,7 +843,7 @@ export async function translateComments(f, ci, signal, same) {
     let missing = 0;
     todo.forEach((x, k) => {
         if (tr[k] === null) { missing++; return; }
-        x.body_tr = tr[k].slice(0, 4000);
+        x.body_tr = capText(tr[k], 'comment');
         x.trLang = translation;
     });
     if (missing) toastr.warning(`댓글 ${missing}개는 번역이 빠져서 원문으로 남겨 뒀어요. 다시 누르면 그것만 번역해요.`);

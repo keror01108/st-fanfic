@@ -92,7 +92,7 @@ export function readWorkFile(text) {
     const o = json.fic;
     if (!SITES[o.site]) throw new Error('파일의 사이트를 알 수 없어요.');
     const mode = o.mode === 'real' ? 'real' : 'work';
-    const f = normFic(o, o.site, mode, str(o.lang, 60), str(o.trLang, 60));
+    const f = normFic(o, o.site, mode, str(o.lang), str(o.trLang), { limited: false });   // everything it had, whatever the limits
     if (!f.title) throw new Error('파일에 작품 제목이 없어요.');
     f.at = Number(o.at) || f.at;
     const s = o.stats;

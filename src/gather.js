@@ -1,6 +1,6 @@
 // Material sent to the model: prompt items, chat text, macros, memory of other extensions, world info, presets, Slop-killer
 import { DEFAULT_PROMPTS, MODULE } from './config.js';
-import { chatKey, clampInt, ctx, getSettings, truncate } from './core.js';
+import { chatKey, ctx, getSettings, limitOf, truncate } from './core.js';
 import { taskState } from './state.js';
 import { getChatStore } from './store.js';
 
@@ -268,13 +268,20 @@ export async function extMemorySlots(forScreen = false) {
     return out;
 }
 
+/** A length setting: a whole number of characters (or messages), 0 = no limit; `def` when it is not a number. */
+function sizeSetting(v, def) {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : def;
+}
+
 async function buildExtMemoryBlock() {
     const s = getSettings();
     if (!s.extMemory) return '';
     const picked = (await extMemorySlots()).filter(x => x.on);
     if (!picked.length) return '';
-    const max = Math.max(500, Number(s.extMemoryMax) || 8000);
-    const per = Math.max(400, Math.floor(max / picked.length));
+    const max = sizeSetting(s.extMemoryMax, 8000);
+    if (!max) return picked.map(x => `(${x.label})\n${x.text}`).join('\n\n');
+    const per = Math.max(1, Math.floor(max / picked.length));
     return truncate(picked.map(x => `(${x.label})\n${truncate(x.text, per)}`).join('\n\n'), max);
 }
 
@@ -371,17 +378,20 @@ export async function buildContextBlock() {
                 const names = (group?.members ?? []).map(av => c.characters.find(ch => ch.avatar === av)?.name).filter(Boolean);
                 if (names.length) parts.push(`[Group members]\n${names.join(', ')}`);
             }
-            if (f.description) parts.push(`[Character: ${charName}]\n${truncate(f.description, 4000)}`);
-            if (f.personality) parts.push(`[${charName}'s personality]\n${truncate(f.personality, 1500)}`);
-            if (f.scenario) parts.push(`[Scenario]\n${truncate(f.scenario, 2000)}`);
-            if (f.persona) parts.push(`[Protagonist / user persona: ${userName}]\n${truncate(f.persona, 2000)}`);
+            // each field whole, unless the user set a limit (⚙ 설정 → 참고할 채팅)
+            const card = limitOf('card');
+            const cut = (t) => (card ? truncate(t, card) : String(t));
+            if (f.description) parts.push(`[Character: ${charName}]\n${cut(f.description)}`);
+            if (f.personality) parts.push(`[${charName}'s personality]\n${cut(f.personality)}`);
+            if (f.scenario) parts.push(`[Scenario]\n${cut(f.scenario)}`);
+            if (f.persona) parts.push(`[Protagonist / user persona: ${userName}]\n${cut(f.persona)}`);
         } catch (e) {
             console.warn(`[${MODULE}] card fields failed`, e);
         }
     }
 
-    const want = Math.max(1, clampInt(s.contextMessages, 1, 10000, 20));
-    const limit = clampInt(s.storyMsgChars, 0, 1000000, 1500);
+    const want = sizeSetting(s.contextMessages, 20) || Infinity;   // 0 = every message
+    const limit = sizeSetting(s.storyMsgChars, 1500);
     const recent = [];
     const all = c.chat ?? [];
     for (let i = all.length - 1; i >= 0 && recent.length < want; i--) {
@@ -430,7 +440,8 @@ export async function buildContextBlock() {
             if (!wiParts.some(x => x.includes(t))) wiParts.push(t);
         }
     }
-    if (wiParts.length) parts.push(`[World information]\n${truncate(wiParts.join('\n\n'), clampInt(s.wiMaxChars, 500, 1000000, 12000))}`);
+    const wiMax = sizeSetting(s.wiMaxChars, 12000);
+    if (wiParts.length) parts.push(`[World information]\n${wiMax ? truncate(wiParts.join('\n\n'), wiMax) : wiParts.join('\n\n')}`);
 
     try {
         const mem = await buildExtMemoryBlock();

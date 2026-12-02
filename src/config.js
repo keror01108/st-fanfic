@@ -39,6 +39,8 @@ export const defaultSettings = Object.freeze({
     realKnowledge: true,         // 현실 모드: writers and readers only know what is public in their world (knowledge_real, brief_real)
     useSlopKiller: false,        // when Slop-killer is installed: put its saved banned phrases into list (and later text) requests
     maxTokens: 4000,
+    briefChars: 3000,            // how long the canon brief is asked to be (0 = no length given)
+    limits: {},                  // 길이 제한, all 0 (= none) unless the user sets them: field, summary, tags, brief, plot, plan, part, recap, comment, card
     workDefaults: { chapterChars: 5000, partChars: 2000, commentCount: 6 },   // last values used in a work's setup
     lastSite: 'ao3',
     lastMode: 'work',
@@ -254,7 +256,8 @@ Phrases: {{list}}`,
     // ---- writing a work
     work_mode_work: `The story in <canon> is a published work of fiction with a fandom. The work in <work> is fan fiction about it, written by a fan who knows the story so far. {{user}} is the protagonist of the original and {{char}} a main character.`,
     work_mode_real: `The story in <canon> happened for real in its world. The work in <work> was written by someone living in that world, who only knows what is public there (news, rumors, broadcasts, posts online, what they saw themselves); private scenes of the story stay unknown to them or appear only as guesses. A work about real people of that world follows real-person fiction conventions. Nobody in that world knows they are in a story.`,
-    brief_task: `Write reference notes (a canon brief) for writing the work in <work>, using the story in <story_context>: the characters the work involves (names, looks, personalities, speech styles, how they relate to each other), the setting and world rules, and the events, lines and details its premise builds on. Leave out what the work will not need. Write the notes in {{notes_language}}, compact, at most about {{max}} characters. Output only the notes.`,
+    brief_task: `Write reference notes (a canon brief) for writing the work in <work>, using the story in <story_context>: the characters the work involves (names, looks, personalities, speech styles, how they relate to each other), the setting and world rules, and the events, lines and details its premise builds on. Leave out what the work will not need. Write the notes in {{notes_language}}, compact. {{length_rule}} Output only the notes.`,
+    brief_length: `Keep them to at most about {{max}} characters.`,
     outline_task: `Plan the chapters of the work in <work>. {{shape}}
 Build on the work's premise, tags and summary, the canon in <canon>, and the user's plot notes in <plot_notes> if there are any. Each chapter gets a title and a plan of two to four sentences saying what happens in it. Write the titles in {{language}} and the plans in {{notes_language}}.`,
     outline_complete: `It has {{total}} chapter(s) and is complete: the last chapter brings the story to its ending.`,
@@ -264,7 +267,7 @@ Build on the work's premise, tags and summary, the canon in <canon>, and the use
     outline_format: `OUTPUT FORMAT: Return ONLY a JSON object, with no code fences and no commentary:
 {"chapters": [{"title": "", "title_tr": "", "plan": ""}]}
 {{title_tr_rule}} Escape double quotes inside strings.`,
-    outline_chars: `Also decide how long each chapter is and give it as "chars" in every chapter object: a whole number of characters of story text, between 500 and 50000. Base the lengths on the listing in <work>: it gives the work's length as {{length}} over {{chapters}} chapter(s), about {{per}} characters per chapter on average. Keep the chapters close to that length overall, but let them differ the way a real author's chapters do: a quiet or transitional chapter is shorter, a turning point, a confession or the ending is longer.`,
+    outline_chars: `Also decide how long each chapter is and give it as "chars" in every chapter object: a whole number of characters of story text. Base the lengths on the listing in <work>: it gives the work's length as {{length}} over {{chapters}} chapter(s), about {{per}} characters per chapter on average. Keep the chapters close to that length overall, but let them differ the way a real author's chapters do: a quiet or transitional chapter is shorter, a turning point, a confession or the ending is longer.`,
     write_task: `Write the next passage of chapter {{n}} of the work in <work>, continuing exactly where <chapter_so_far> ends (or opening the chapter if nothing is written yet). Follow the chapter plan in <outline> if there is one. Write about {{chars}} characters{{words}} of new story text. Do not repeat, summarize or rewrite what is already written.`,
     write_mid: `Do not end the chapter yet: stop at a natural pause in the middle of it.`,
     write_end_next: `This passage ends chapter {{n}}: bring the chapter to a natural close that leads into the next chapter.`,
@@ -324,7 +327,8 @@ export const PROMPT_LABELS = {
     translate_text: '번역 · 본문',
     work_mode_work: '본문 · 작품 모드 설명',
     work_mode_real: '본문 · 현실 모드 설명',
-    brief_task: '본문 · 원작 자료 요약 ({{max}}=최대 글자 수)',
+    brief_task: '본문 · 원작 자료 요약 ({{length_rule}}=아래 분량 지시, {{max}}=요청할 글자 수)',
+    brief_length: '본문 · 원작 자료 요약 분량 지시 ({{max}}=설정의 "원작 자료 요약 분량", 0이면 안 넣어요)',
     outline_task: '개요 · 만들기 지시 ({{shape}}=작품 형태)',
     outline_complete: '개요 · 완결',
     outline_ongoing: '개요 · 연재 중',

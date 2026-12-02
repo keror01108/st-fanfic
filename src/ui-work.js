@@ -1,6 +1,6 @@
 // Work page: setup, canon brief, outline, chapters written part by part, comments
 import { sameLanguage } from './config.js';
-import { $id, esc, getSettings, resolvedTranslation } from './core.js';
+import { $id, esc, getSettings, maxAttr, resolvedTranslation } from './core.js';
 import { hooks, ui, workSecClosed, workSecOpen } from './state.js';
 import {
     chapterChars,
@@ -85,12 +85,12 @@ function workSetupHtml(f) {
         <label>형태<select data-w="kind" ${lock}><option value="oneshot" ${oneshot ? 'selected' : ''}>단편</option><option value="series" ${oneshot ? '' : 'selected'}>연재 (여러 화)</option></select></label>
         <label>상태<select data-w="status" ${lock}>${STATUSES.map(k => `<option value="${k}" ${st.status === k ? 'selected' : ''}>${STATUS_LABEL[k]}</option>`).join('')}</select></label>
         ${oneshot ? '' : `<label>${totalLabel}<input type="number" data-w="total" ${lock} min="1" value="${st.total}"></label>`}
-        <label>${oneshot ? '전체 분량' : (outlineHasChars(f.work) ? '회별 분량 (개요에 글자 수가 없는 화)' : '회별 분량')} (글자)<input type="number" data-w="chapterChars" ${lock} min="500" max="50000" step="500" value="${st.chapterChars}"></label>
-        <label>한 번에 쓸 분량 (글자)<input type="number" data-w="partChars" ${lock} min="300" max="10000" step="100" value="${st.partChars}"></label>
-        <label>댓글 한 번에<input type="number" data-w="commentCount" ${lock} min="1" max="30" value="${st.commentCount}"></label>
+        <label>${oneshot ? '전체 분량' : (outlineHasChars(f.work) ? '회별 분량 (개요에 글자 수가 없는 화)' : '회별 분량')} (글자)<input type="number" data-w="chapterChars" ${lock} min="1" step="500" value="${st.chapterChars}"></label>
+        <label>한 번에 쓸 분량 (글자)<input type="number" data-w="partChars" ${lock} min="1" step="100" value="${st.partChars}"></label>
+        <label>댓글 한 번에<input type="number" data-w="commentCount" ${lock} min="1" value="${st.commentCount}"></label>
     </div>
     <label class="stff-wlabel">대략적인 전개 <small>선택 · 아무 언어나 OK</small></label>
-    <textarea data-w="plot" ${lock} rows="3" placeholder="예: 둘이 처음 만난 날로 돌아가는 회귀물. 중반에 오해가 생기고, 마지막엔 화해하며 끝.">${esc(st.plot)}</textarea>
+    <textarea data-w="plot" ${lock} ${maxAttr('plot')} rows="3" placeholder="예: 둘이 처음 만난 날로 돌아가는 회귀물. 중반에 오해가 생기고, 마지막엔 화해하며 끝.">${esc(st.plot)}</textarea>
     <p class="stff-whint">본문은 "한 번에 쓸 분량"씩 나눠서 만들어요. 화 분량에 닿으면 그 화가 끝나요.${lock ? ' <b>이 작품을 만드는 동안에는 설정·요약·개요를 바꿀 수 없어요.</b>' : ''}</p>`;
 }
 
@@ -98,7 +98,7 @@ function workBriefHtml(f) {
     const w = f.work;
     const b = busy?.ficId === f.id;
     return `<p class="stff-whint">채팅·기억·월드 인포를 이 작품에 필요한 만큼만 한 번 정리해 두고, 개요·본문을 만들 때마다 이걸 써요. 직접 고쳐도 돼요.</p>
-        <textarea data-w="brief" ${lockAttr(f)} rows="6" placeholder="아직 없어요. 개요나 본문을 처음 만들 때 자동으로 만들어져요.">${esc(w.brief)}</textarea>
+        <textarea data-w="brief" ${lockAttr(f)} ${maxAttr('brief')} rows="6" placeholder="아직 없어요. 개요나 본문을 처음 만들 때 자동으로 만들어져요.">${esc(w.brief)}</textarea>
         <div class="stff-wrow"><button class="stff-btn" data-act="w-brief" ${busy ? 'disabled' : ''}>${b && busy.what === 'brief' ? '<i class="fa-solid fa-spinner fa-spin"></i> ' : ''}${w.brief.trim() ? '다시 만들기' : '지금 만들기'}</button></div>`;
 }
 
@@ -108,9 +108,9 @@ function workOutlineHtml(f) {
     // a length field per chapter once the model decides them (or any chapter already has one)
     const showChars = w.setup.aiChars || outlineHasChars(w);
     const rows = w.outline.map((c, i) => `<div class="stff-orow">
-        <div class="stff-orow-head"><b>${esc(SITE_WORDS[f.site].chapter(i + 1))}</b><input type="text" data-wo="title" data-i="${i}" ${lock} aria-label="${i + 1}화 제목" value="${esc(c.title)}" placeholder="제목">${c.title_tr ? `<small>${esc(c.title_tr)}</small>` : ''}</div>
-        <textarea data-wo="plan" data-i="${i}" ${lock} aria-label="${i + 1}화 개요" rows="2" placeholder="이 화에서 일어날 일">${esc(c.plan)}</textarea>
-        ${showChars ? `<label class="stff-orow-chars">글자 수<input type="number" data-wo="chars" data-i="${i}" ${lock} min="500" max="50000" step="100" value="${chapterCharsValue(c.chars) || ''}" placeholder="${w.setup.chapterChars} (회별 분량)" aria-label="${i + 1}화 글자 수"></label>` : ''}
+        <div class="stff-orow-head"><b>${esc(SITE_WORDS[f.site].chapter(i + 1))}</b><input type="text" data-wo="title" data-i="${i}" ${lock} ${maxAttr('field')} aria-label="${i + 1}화 제목" value="${esc(c.title)}" placeholder="제목">${c.title_tr ? `<small>${esc(c.title_tr)}</small>` : ''}</div>
+        <textarea data-wo="plan" data-i="${i}" ${lock} ${maxAttr('plan')} aria-label="${i + 1}화 개요" rows="2" placeholder="이 화에서 일어날 일">${esc(c.plan)}</textarea>
+        ${showChars ? `<label class="stff-orow-chars">글자 수<input type="number" data-wo="chars" data-i="${i}" ${lock} min="1" step="100" value="${chapterCharsValue(c.chars) || ''}" placeholder="${w.setup.chapterChars} (회별 분량)" aria-label="${i + 1}화 글자 수"></label>` : ''}
     </div>`).join('');
     const canAdd = w.setup.kind === 'series' && w.setup.status === 'ongoing' && w.outline.length;
     const per = Number(f.length) ? `${num(f.length)}${f.site === 'ao3' ? '단어' : '자'} · ${num(f.chapters)}화` : '';
@@ -135,9 +135,27 @@ function workDataHtml(f) {
         <p class="stff-whint">JSON은 다른 채팅에서 목록 위의 <i class="fa-solid fa-file-import"></i> 가져오기로 다시 넣을 수 있어요(설정·개요·본문·댓글 모두). Markdown은 읽기용이에요.</p>`;
 }
 
-function workSection(id, title, inner, openDefault) {
+/** A folding section of the work page; its content is only made while it is open (see fillWorkSection). */
+function workSection(id, title, f, openDefault) {
     const open = workSecOpen.has(id) || (openDefault && !workSecClosed.has(id));
-    return `<details class="stff-wsec" data-wsec="${id}" ${open ? 'open' : ''}><summary>${title}</summary><div class="stff-wsec-body">${inner}</div></details>`;
+    return `<details class="stff-wsec" data-wsec="${id}" ${open ? 'open' : ''}><summary>${title}</summary><div class="stff-wsec-body">${open ? SECTION_HTML[id](f) : ''}</div></details>`;
+}
+
+const SECTION_HTML = {
+    setup: (f) => workSetupHtml(f),
+    brief: (f) => workBriefHtml(f),
+    outline: (f) => workOutlineHtml(f),
+    data: (f) => workDataHtml(f),
+};
+
+/** A section of the work page was opened: its content is made now. */
+export function fillWorkSection(details) {
+    const id = details?.dataset?.wsec;
+    const body = details?.querySelector('.stff-wsec-body');
+    const f = ui.view === 'work' ? findFic(ui.openFicId) : null;
+    if (!f || !body || !SECTION_HTML[id] || body.childElementCount) return;
+    workOf(f);
+    body.innerHTML = SECTION_HTML[id](f);
 }
 
 // Up to this many chapters every chapter button is shown; past it, the first and last ones, those around
@@ -231,10 +249,10 @@ export function renderWork() {
         ${siteTop(f.site, getChatStore(), f)}
         <div class="stff-whead">${f.site === 'ao3' ? `<ol class="stff-ao3-list">${renderAo3(f, true)}</ol>` : SITE_CARDS[f.site](f, true)}</div>
         <div class="stff-wtools">
-            ${workSection('setup', '<i class="fa-solid fa-sliders"></i> 분량·전개 설정', workSetupHtml(f), !hasText(w))}
-            ${workSection('brief', '<i class="fa-solid fa-scroll"></i> 원작 자료 요약', workBriefHtml(f), false)}
-            ${workSection('outline', '<i class="fa-solid fa-list-ol"></i> 개요', workOutlineHtml(f), false)}
-            ${workSection('data', '<i class="fa-solid fa-box-archive"></i> 내보내기·용량', workDataHtml(f), false)}
+            ${workSection('setup', '<i class="fa-solid fa-sliders"></i> 분량·전개 설정', f, !hasText(w))}
+            ${workSection('brief', '<i class="fa-solid fa-scroll"></i> 원작 자료 요약', f, false)}
+            ${workSection('outline', '<i class="fa-solid fa-list-ol"></i> 개요', f, false)}
+            ${workSection('data', '<i class="fa-solid fa-box-archive"></i> 내보내기·용량', f, false)}
         </div>
         <div id="stff_wlower">${workLowerHtml(f)}</div>
     </div></div>`;
