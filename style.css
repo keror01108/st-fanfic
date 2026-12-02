@@ -659,8 +659,7 @@
 
 .stff-lof-search,
 .stff-pt-search,
-.stff-px-search,
-.stff-jr-search {
+.stff-px-search {
     flex: 1;
     padding: 6px 12px;
     border-radius: 999px;
@@ -1844,4 +1843,182 @@
     .stff-px-date {
         margin-left: 0;
     }
+}
+
+/* ---- 0.3.0: save notice, restore banner, chapter jump, focus ---------------------------- */
+.stff-overlay .stff-bar button.stff-warn {
+    background: #b3261e;
+    border-color: #b3261e;
+    color: #fff;
+}
+
+.stff-overlay .stff-bar button.on {
+    background: var(--SmartThemeQuoteColor, #e18a24);
+    border-color: var(--SmartThemeQuoteColor, #e18a24);
+    color: #fff;
+}
+
+.stff-notice:empty {
+    display: none;
+}
+
+.stff-banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 6px 10px;
+    padding: 8px 10px;
+    border: 1px solid #d9a400;
+    border-radius: 8px;
+    background: rgba(255, 196, 0, 0.14);
+    font-size: 0.92em;
+}
+
+.stff-banner span {
+    flex: 1 1 220px;
+}
+
+.stff-chap-gap {
+    flex: none;
+    align-self: center;
+    color: #999;
+}
+
+.stff-chap-jump {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    color: #666;
+    white-space: nowrap;
+}
+
+.stff-overlay .stff-page .stff-chap-jump input[type="number"] {
+    width: 5.5em;
+    color: #333;
+    background: #fff;
+    border-color: #d8d8de;
+}
+
+.stff-rawtext {
+    width: 100%;
+    min-height: 40vh;
+    font-family: monospace;
+    font-size: 0.85em;
+    white-space: pre-wrap;
+}
+
+.stff-overlay .stff-window:focus {
+    outline: none;
+}
+
+.stff-overlay button:focus-visible,
+.stff-overlay select:focus-visible,
+.stff-overlay input:focus-visible,
+.stff-overlay textarea:focus-visible,
+.stff-overlay summary:focus-visible,
+.stff-overlay [data-open]:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor, #e18a24);
+    outline-offset: 2px;
+}
+
+.stff-overlay textarea:disabled,
+.stff-overlay input:disabled,
+.stff-overlay select:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* ---- 0.5.0: editing by hand --------------------------------------------------------------- */
+.stff-editfic {
+    position: absolute;
+    top: 6px;
+    right: 38px;
+    z-index: 2;
+    width: 26px;
+    height: 26px;
+    padding: 0 !important;
+    border-radius: 50% !important;
+    background: rgba(0, 0, 0, 0.06) !important;
+    border: none !important;
+    color: #888 !important;
+    opacity: 0.55;
+    cursor: pointer;
+}
+
+.stff-editfic.in-header {
+    right: 6px;
+}
+
+.stff-editfic:hover,
+.stff-editfic:focus-visible {
+    opacity: 1;
+    color: #333 !important;
+}
+
+.stff-part {
+    position: relative;
+}
+
+.stff-part-tools {
+    display: flex;
+    justify-content: flex-end;
+    margin: -4px 0 8px;
+}
+
+.stff-overlay .stff-page button.stff-edit-btn,
+.stff-overlay .stff-page .stff-cmt-tools button {
+    background: transparent;
+    border: none;
+    color: #999;
+    font-size: 12px;
+    padding: 2px 6px;
+    cursor: pointer;
+    opacity: 0.7;
+}
+
+.stff-overlay .stff-page button.stff-edit-btn:hover,
+.stff-overlay .stff-page .stff-cmt-tools button:hover,
+.stff-overlay .stff-page button.stff-edit-btn:focus-visible,
+.stff-overlay .stff-page .stff-cmt-tools button:focus-visible {
+    color: #333;
+    opacity: 1;
+}
+
+.stff-overlay .stff-page button.stff-edit-btn:disabled,
+.stff-overlay .stff-page .stff-cmt-tools button:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+.stff-cmt-tools {
+    margin-left: 4px;
+    display: flex;
+    gap: 2px;
+}
+
+.stff-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 0 14px;
+    padding: 10px;
+    border: 1px solid #d8d8de;
+    border-radius: 8px;
+    background: #f7f7f9;
+}
+
+.stff-editor textarea {
+    resize: vertical;
+    line-height: 1.6;
+}
+
+.stff-cmt.editing {
+    list-style: none;
+}
+
+.stff-editfic-form textarea {
+    resize: vertical;
 }
