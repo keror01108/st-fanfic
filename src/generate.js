@@ -1,28 +1,25 @@
 // Generation: request pieces, tasks (one at a time, can be stopped), listings, works, comments, translation
 import { LANG_LABEL, langCode, MODULE, SAFETY_RULE, sameLanguage, SITES } from './config.js';
-import {
-    chatKey,
-    clampInt,
-    ctx,
-    esc,
-    getSettings,
-    resolvedLanguage,
-    resolvedTranslation,
-    truncate,
-} from './core.js';
-import { hooks, listPages, ui } from './state.js';
+import { chatKey, clampInt, ctx, esc, getSettings, resolvedLanguage, resolvedTranslation, truncate } from './core.js';
+import { hooks, listPages, taskState, ui } from './state.js';
 import { extractJson, salvageArray, stripThinking } from './parse.js';
 import { bannedPhrasesBlock, buildContextBlock, buildPresetMessages, P } from './gather.js';
 import {
+    chapterCharsValue,
     chapterOf,
+    chapterSize,
     charCount,
+    dataHandle,
     ensureStore,
+    ficAlive,
     ficLanguage,
-    findFic,
     getChatStore,
+    handleIsOpen,
+    handleStore,
     nextPart,
     normFic,
     notesLanguage,
+    outlineHasChars,
     RATING_TEXT,
     saveChatStoreNow,
     saveChatStoreSoon,
@@ -50,9 +47,14 @@ function languageBlock(site, fixed, translation, sameCall) {
 // ---------------------------------------------------------------------------
 // Request pieces shared by every generation
 // ---------------------------------------------------------------------------
-function baseVars(site) {
+function chatNames() {
     const c = ctx();
-    return { char: c.name2 || 'Character', user: c.name1 || 'User', site: SITES[site]?.name ?? site };
+    return { char: c.name2 || 'Character', user: c.name1 || 'User' };
+}
+
+/** Names and site of a request (a running task keeps the names of the chat it was started in). */
+function baseVars(site) {
+    return { ...(busy?.names ?? chatNames()), site: SITES[site]?.name ?? site };
 }
 
 /** 추가 지시 (per mode), 주변 인물 (현실 모드), 넣지 않을 것, Slop-killer 금지어, fixed content rules. */
@@ -95,7 +97,7 @@ function translationConnection() {
 // ---------------------------------------------------------------------------
 // Tasks: one at a time, can be stopped, results dropped when the chat changed meanwhile
 // ---------------------------------------------------------------------------
-export let busy = null;      // { controller, chatId (see chatKey), what, label, site, mode, ficId }
+export let busy = null;      // { controller, chatId (see chatKey), what, label, site, mode, ficId, data, names }
 export const FAIL_TITLE = {
     list: '목록을 만들지 못했어요',
     translate: '번역하지 못했어요',
@@ -114,27 +116,55 @@ function setBusyLabel(label) {
     hooks.rerenderView();
 }
 
+const DONE_TITLE = {
+    list: '목록을 다 만들었어요',
+    translate: '번역을 마쳤어요',
+    brief: '원작 자료 요약을 다 만들었어요',
+    outline: '개요를 다 만들었어요',
+    part: '본문을 다 썼어요',
+    comments: '댓글을 다 만들었어요',
+    trtext: '본문 번역을 마쳤어요',
+    trcomments: '댓글 번역을 마쳤어요',
+};
+
+/**
+ * Runs one task at a time. It keeps going when the panel is closed or another chat is opened: its results go into
+ * (and are saved with) the chat it was started in. Only 중지 stops it.
+ */
 async function runTask(what, label, extra, fn) {
     if (busy) return false;
     const chatId = chatKey();
     if (!chatId) { toastr.warning('먼저 채팅을 열어 주세요.'); return false; }
     const controller = new AbortController();
-    busy = { controller, chatId, what, label, ...extra };
+    busy = { controller, chatId, what, label, ...extra, data: null, names: chatNames() };
+    taskState.names = busy.names;
     hooks.renderBar();
     hooks.rerenderView();
-    const same = () => chatKey() === chatId;
     let ok = false;
     try {
         await ensureStore();
-        if (!same()) throw chatChangedError();
+        if (chatKey() !== chatId) throw chatChangedError();   // another chat was opened before its data was even read
+        const data = dataHandle();
+        if (!data) throw chatChangedError();
+        busy.data = data;
+        // `same()`: results may still be put in (throws when that chat's fanfic data was deleted meanwhile)
+        const same = () => {
+            if (data.dead) throw codedError('data-gone');
+            return true;
+        };
         await fn(controller.signal, same);
-        if (same()) {
-            ok = await saveChatStoreNow();
-            if (!ok) warnNotSaved();
+        ok = await saveChatStoreNow(data);
+        const away = !handleIsOpen(data);
+        if (!ok) {
+            if (away) toastr.warning('결과는 만들었지만 아직 저장하지 못했어요. 그 채팅을 다시 열면 다시 저장해요.', FAIL_TITLE[what] ?? '', { timeOut: 10000 });
+            else warnNotSaved();
+        } else if (away) {
+            toastr.success('작업을 시작한 채팅으로 돌아가면 볼 수 있어요.', DONE_TITLE[what] ?? '다 만들었어요', { timeOut: 8000 });
         }
     } catch (e) {
         if (e?.name === 'AbortError') toastr.info('멈췄어요.');
-        else if (e?.code === 'chat-changed') toastr.warning('만드는 동안 채팅이 바뀌어서 결과를 저장하지 않았어요.');
+        else if (e?.code === 'chat-changed') toastr.warning('시작하자마자 채팅이 바뀌어서 만들지 않았어요.');
+        else if (e?.code === 'data-gone') toastr.warning('만드는 동안 그 채팅의 팬픽 데이터가 지워져서 결과를 버렸어요.');
         else if (e?.code === 'work-gone') toastr.warning('만드는 동안 작품이 지워져서 결과를 버렸어요.');
         else if (e?.code === 'work-edited') toastr.warning('만드는 동안 이 작품의 설정·요약·개요가 바뀌어서 결과를 넣지 않았어요. 다시 눌러 주세요.', '', { timeOut: 8000 });
         else {
@@ -143,10 +173,21 @@ async function runTask(what, label, extra, fn) {
         }
     } finally {
         busy = null;
+        taskState.names = null;
         hooks.renderBar();
         hooks.rerenderView();
     }
     return ok;
+}
+
+/** Saves the data of the running task's chat a moment later. */
+function saveSoon() {
+    saveChatStoreSoon(busy?.data ?? undefined);
+}
+
+/** The lists of the running task's chat. */
+function taskStore() {
+    return handleStore(busy?.data) ?? getChatStore();
 }
 
 function chatChangedError() {
@@ -228,7 +269,7 @@ function readJsonOrSalvage(raw, key) {
 // ---------------------------------------------------------------------------
 async function buildListRequest(site, mode, count, topic) {
     const s = getSettings();
-    const st = getChatStore();
+    const st = taskStore();
     const vars = { ...baseVars(site), count, unit: SITES[site].unit };
     const lang = resolvedLanguage();
     const translation = resolvedTranslation();
@@ -277,12 +318,12 @@ export function generateList() {
         if (salvaged) toastr.info('응답이 중간에 끊겨서, 완성된 작품만 가져왔어요.');
         if (!same()) throw chatChangedError();
         const made = arr.map(o => normFic(o, site, mode, req.lang, req.sameCall && typeof o?.title_tr === 'string' && (typeof o.summary_tr === 'string' || !o.summary) ? req.translation : '')).filter(f => f.title);
-        const st = getChatStore();
+        const st = taskStore();
         const fandom = String(json?.fandom ?? '').trim();
         if (mode === 'work' && !st.fandom && fandom) st.fandom = fandom.slice(0, 200);
         st.lists[site] = [...made, ...(st.lists[site] ?? [])];
-        listPages.set(`${site}:${mode}`, 1);
-        if (!(await saveChatStoreNow())) warnNotSaved();
+        if (handleIsOpen(busy?.data)) listPages.set(`${site}:${mode}`, 1);
+        if (!(await saveChatStoreNow(busy?.data ?? undefined)) && busy?.data && handleIsOpen(busy.data)) warnNotSaved();
         hooks.rerenderView();
         if (req.translation && !req.sameCall) {
             setBusyLabel('번역 중');
@@ -341,7 +382,7 @@ async function translateFicFields(fics, translation, signal, same) {
             f.trLang = missing.has(f) ? '' : translation;
         }
         if (missing.size) toastr.warning(`${missing.size}편은 번역이 일부 빠져서, 번역 버튼으로 다시 번역할 수 있게 남겨 뒀어요.`);
-        saveChatStoreSoon();
+        saveSoon();
         hooks.rerenderView();
     }
 }
@@ -383,7 +424,9 @@ function workBlock(f) {
         f.genre ? `Genre: ${f.genre}` : '',
         f.summary ? `Summary: ${f.summary}` : '',
         `Shape: ${shape}`,
-        `Each chapter is about ${st.chapterChars} characters long.`,
+        outlineHasChars(w)
+            ? 'Chapter lengths differ: each chapter\'s length is given in <outline>.'
+            : `Each chapter is about ${st.chapterChars} characters long.`,
     ];
     return `<work>\n${lines.filter(Boolean).join('\n')}\n</work>`;
 }
@@ -396,7 +439,22 @@ function plotBlock(f) {
 function outlineBlock(f, current = -1) {
     const o = f.work.outline;
     if (!o.length) return '';
-    return `<outline>\n${o.map((c, i) => `Chapter ${i + 1}${c.title ? `: ${c.title}` : ''}${i === current ? ' (THIS CHAPTER)' : ''}\n${c.plan || '(no plan)'}`).join('\n\n')}\n</outline>`;
+    const len = (c) => (chapterCharsValue(c.chars) ? ` (about ${chapterCharsValue(c.chars)} characters)` : '');
+    return `<outline>\n${o.map((c, i) => `Chapter ${i + 1}${c.title ? `: ${c.title}` : ''}${len(c)}${i === current ? ' (THIS CHAPTER)' : ''}\n${c.plan || '(no plan)'}`).join('\n\n')}\n</outline>`;
+}
+
+/**
+ * What the model is told about the listing's length when it decides the chapter lengths: the listing's own figure
+ * (words on AO3, characters elsewhere) and the average per chapter in characters.
+ */
+function lengthVars(f) {
+    const unit = SITES[f.site]?.unit ?? 'characters';
+    const chapters = Math.max(1, Number(f.chapters) || 1);
+    const total = Number(f.length) || 0;
+    // words → characters: about 5.5 per English word (with its space)
+    const chars = unit === 'words' ? total * 5.5 : total;
+    const per = chapterCharsValue(chars / chapters) || f.work.setup.chapterChars;
+    return { length: `${total.toLocaleString('en-US')} ${unit}`, chapters, per };
 }
 
 function partRecap(p) {
@@ -451,7 +509,7 @@ export async function makeBrief(f, signal, same) {
     });
     if (!same()) throw chatChangedError();
     f.work.brief = text.slice(0, 12000);
-    saveChatStoreSoon();
+    saveSoon();
 }
 
 async function ensureBrief(f, signal, same) {
@@ -474,28 +532,36 @@ export async function makeOutline(f, { addOne = false } = {}, signal, same) {
     const trRule = translation && !sameLanguage(translation, language)
         ? `Fill "title_tr" with a natural ${translation} translation of each title.`
         : 'Leave "title_tr" empty.';
+    const aiChars = st.aiChars === true;
     const messages = await assembleMessages('system_write', c.vars, [
         c.canon,
         workBlock(f),
         c.mode,
         plotBlock(f),
         addOne ? outlineBlock(f) : '',
-        `<task>\n${P('outline_task', { ...c.vars, shape, language, notes_language: notesLanguage() })}\n</task>`,
+        `<task>\n${P('outline_task', { ...c.vars, shape, language, notes_language: notesLanguage() })}${aiChars ? `\n${P('outline_chars', { ...c.vars, ...lengthVars(f) })}` : ''}\n</task>`,
         ...c.rules,
         P('outline_format', { ...c.vars, title_tr_rule: trRule }),
+        aiChars ? 'Every chapter object also has "chars": the chapter\'s length in characters, as a number.' : '',
     ]);
     const rows = await requestChecked('outline', messages, signal, getSettings().profileId, '', 0, (raw) => {
         const { json } = readJsonOrSalvage(raw, 'chapters');
         const arr = Array.isArray(json) ? json : json?.chapters;
         if (!Array.isArray(arr)) throw badReply('개요 응답 형식이 맞지 않아요 ("chapters" 목록이 없어요).');
-        const got = arr.filter(x => x && typeof x === 'object').map(x => ({
-            title: String(x?.title ?? '').trim().slice(0, 200),
-            title_tr: String(x?.title_tr ?? '').trim().slice(0, 200),
-            plan: String(x?.plan ?? '').trim().slice(0, 2000),
-        })).filter(x => x.title || x.plan);
+        const got = arr.filter(x => x && typeof x === 'object').map((x) => {
+            const row = {
+                title: String(x?.title ?? '').trim().slice(0, 200),
+                title_tr: String(x?.title_tr ?? '').trim().slice(0, 200),
+                plan: String(x?.plan ?? '').trim().slice(0, 2000),
+            };
+            const chars = aiChars ? chapterCharsValue(x?.chars ?? x?.characters ?? x?.length) : 0;
+            if (chars) row.chars = chars;
+            return row;
+        }).filter(x => x.title || x.plan);
         if (!got.length) throw badReply('응답에서 개요를 찾지 못했어요.');
         return got;
     });
+    if (aiChars && !rows.some(x => x.chars)) toastr.info('AI가 화별 글자 수를 정하지 않아서, 회별 분량을 그대로 써요. 개요의 글자 수 칸에 직접 적을 수도 있어요.', '', { timeOut: 8000 });
     if (!same()) throw chatChangedError();
     if (addOne) {
         w.outline.push(rows[0]);
@@ -503,7 +569,7 @@ export async function makeOutline(f, { addOne = false } = {}, signal, same) {
     } else {
         w.outline = rows.slice(0, st.total);
     }
-    saveChatStoreSoon();
+    saveSoon();
 }
 
 function splitRecap(raw) {
@@ -526,7 +592,7 @@ export async function writePart(f, ci, { redo = false } = {}, signal, same) {
     const ch = chapterOf(w, ci);
     const before = redo ? ch.parts.slice(0, -1) : ch.parts;
     const written = before.reduce((a, p) => a + charCount(p.text), 0);
-    const { last: isLast, target } = nextPart(st, written);
+    const { last: isLast, target } = nextPart(st, written, chapterSize(w, ci));
     const language = ficLanguage(f);
     const n = ci + 1;
     const c = await workCommon(f);
@@ -559,7 +625,7 @@ export async function writePart(f, ci, { redo = false } = {}, signal, same) {
     const short = charCount(text) < target * 0.4;
     ch.done = isLast && !short;
     if (isLast && short) toastr.info('이번 부분이 요청한 분량보다 많이 짧아서, 이 화를 끝내지 않고 열어 뒀어요. 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.', '', { timeOut: 8000 });
-    saveChatStoreSoon();
+    saveSoon();
 }
 
 function commentsBlock(comments) {
@@ -629,7 +695,7 @@ export async function makeComments(f, ci, signal, same) {
     });
     if (!made.length) throw new Error('응답에서 댓글을 찾지 못했어요.');
     ch.comments.push(...made);
-    saveChatStoreSoon();
+    saveSoon();
     if (translation && !sameCall && !sameLanguage(translation, language)) {
         hooks.rerenderView();
         setBusyLabel('댓글 번역 중');
@@ -640,7 +706,7 @@ export async function makeComments(f, ci, signal, same) {
             x.body_tr = tr[k].slice(0, 4000);
             x.trLang = translation;
         });
-        saveChatStoreSoon();
+        saveSoon();
     }
 }
 
@@ -663,7 +729,7 @@ export async function translateChapter(f, ci, signal, same) {
         if (!same()) throw chatChangedError();
         p.text_tr = text;
         p.trLang = translation;
-        saveChatStoreSoon();
+        saveSoon();
         hooks.rerenderView();
     }
 }
@@ -684,7 +750,7 @@ export async function translateComments(f, ci, signal, same) {
         x.trLang = translation;
     });
     if (missing) toastr.warning(`댓글 ${missing}개는 번역이 빠져서 원문으로 남겨 뒀어요. 다시 누르면 그것만 번역해요.`);
-    saveChatStoreSoon();
+    saveSoon();
 }
 
 /**
@@ -694,8 +760,8 @@ export async function translateComments(f, ci, signal, same) {
 export function workTask(f, what, label, fn) {
     const rev = Number(f.work?.rev) || 0;
     return runTask(what, label, { ficId: f.id, site: f.site, mode: f.mode }, (signal, same) => fn(signal, () => {
-        if (!same()) return false;
-        if (findFic(f.id) !== f) throw codedError('work-gone');
+        same();
+        if (!ficAlive(busy?.data, f)) throw codedError('work-gone');
         if ((Number(f.work?.rev) || 0) !== rev) throw codedError('work-edited');
         return true;
     }));

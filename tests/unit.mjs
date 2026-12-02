@@ -865,6 +865,102 @@ await test('comments made before translation was on get translated afterwards', 
     assert.deepEqual(w.chapters[0].comments.map(x => [x.body_tr, x.trLang]), [['번역:Nice', 'Korean'], ['번역:Cute', 'Korean']]);
 });
 
+// ---- tasks keep going when another chat is opened ------------------------------------------------------------
+await test('a work keeps being written after another chat is opened, into its own chat', async () => {
+    freshSettings();
+    const st = await freshChat('chat-away');
+    const f = ficWithText('Away');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    let release;
+    const gate = new Promise(r => { release = r; });
+    let asked = null;
+    server.replies = [async (body) => { asked = body; await gate; return 'Written while away.\n<recap>Away recap.</recap>'; }];
+    toasts.length = 0;
+    const task = generate.workTask(f, 'part', '쓰는 중', (signal, same) => generate.writePart(f, 0, {}, signal, same));
+    await settle();
+    // the user opens another character's chat while the part is being written
+    context.name2 = 'Other';
+    await freshChat('chat-elsewhere', {}, 1);
+    release();
+    assert.equal(await task, true);
+    assert.match(JSON.stringify(asked.messages), /Seraphina/);
+    assert.equal(f.work.chapters[0].parts.at(-1).recap, 'Away recap.');
+    const file = fileJson(`stff-${meta.st_fanfic.store}-${f.id}-0.json`);
+    assert.equal(file.chapter.parts.at(-1).text, 'Written while away.', 'saved into the first chat\'s files');
+    assert.deepEqual(store.getChatStore().lists, {}, 'the other chat is untouched');
+    assert.ok(toasts.some(([k, m]) => k === 'success' && m.includes('돌아가면')));
+    // back in the first chat: the result is there
+    context.name2 = 'Seraphina';
+    const back = await freshChat('chat-away', meta, 0);
+    assert.equal(back.lists.ao3[0].work.chapters[0].parts.at(-1).text, 'Written while away.');
+});
+
+await test('a list made for a chat that had no data yet is saved when that chat is opened again', async () => {
+    freshSettings();
+    await freshChat('chat-new');
+    const meta = context.chatMetadata;   // this chat's metadata (still without a pointer)
+    let release;
+    const gate = new Promise(r => { release = r; });
+    server.replies = [async () => { await gate; return LIST; }];
+    ui.selSite = 'ao3';
+    ui.selMode = 'work';
+    ui.topicText = '';
+    const task = generate.generateList();
+    await settle();
+    await freshChat('chat-other2', {}, 1);
+    release();
+    await task;
+    assert.ok(!meta.st_fanfic, 'no pointer could be written while away');
+    const back = await freshChat('chat-new', meta, 0);
+    assert.equal(back.lists.ao3[0].title, 'Listed', 'the list is there');
+    await settle(50);
+    assert.ok(meta.st_fanfic?.store, 'saved with its pointer once the chat is open again');
+    assert.equal(fileJson(`stff-${meta.st_fanfic.store}.json`).lists.ao3[0].title, 'Listed');
+});
+
+// ---- chapter lengths decided with the outline --------------------------------------------------------------------
+await test('the outline can decide each chapter\'s length, and writing follows it', async () => {
+    freshSettings();
+    const st = await freshChat('chat-chars');
+    const f = store.normFic({ ...FIC, kind: 'series', status: 'complete', chapters: 3, total: 3, length: 9000 }, 'pixiv', 'work', 'Japanese', '');
+    st.lists.pixiv = [f];
+    const w = store.workOf(f);
+    w.brief = 'notes';
+    w.setup.aiChars = true;
+    let asked = '';
+    server.replies = [(body) => {
+        asked = JSON.stringify(body.messages);
+        return JSON.stringify({ chapters: [{ title: 'A', plan: 'a', chars: 1500 }, { title: 'B', plan: 'b', chars: '4,000자' }, { title: 'C', plan: 'c', chars: 99 }] });
+    }];
+    assert.equal(await generate.workTask(f, 'outline', '개요', (signal, same) => generate.makeOutline(f, {}, signal, same)), true);
+    assert.match(asked, /9,000 characters over 3 chapter/);
+    assert.match(asked, /about 3000 characters per chapter/);
+    assert.deepEqual(w.outline.map(x => x.chars), [1500, 4000, 500]);
+    assert.equal(store.chapterSize(w, 1), 4000);
+    // the part asks for the chapter's own length, and the chapter ends there
+    server.replies = [(body) => { asked = JSON.stringify(body.messages); return `${'あ'.repeat(1500)}\n<recap>r</recap>`; }];
+    assert.equal(await generate.workTask(f, 'part', '쓰는 중', (signal, same) => generate.writePart(f, 0, {}, signal, same)), true);
+    assert.match(asked, /about 1500 characters/);
+    assert.ok(w.chapters[0].done, 'chapter 1 (1500 characters) is finished');
+    assert.match(asked, /\(about 4000 characters\)/, 'the outline tells each chapter\'s length');
+    // without the box: no lengths asked for, the setup's length is used
+    w.setup.aiChars = false;
+    server.replies = [(body) => { asked = JSON.stringify(body.messages); return JSON.stringify({ chapters: [{ title: 'A', plan: 'a', chars: 1500 }] }); }];
+    await generate.workTask(f, 'outline', '개요', (signal, same) => generate.makeOutline(f, {}, signal, same));
+    assert.ok(!/decide how long each chapter/.test(asked));
+    assert.equal(w.outline[0].chars, undefined);
+    assert.equal(store.chapterSize(w, 0), w.setup.chapterChars);
+});
+
+await test('chapter lengths survive saving and reading back', () => {
+    const w = store.cleanWork({ setup: { aiChars: true }, outline: [{ title: 'A', chars: 2500 }, { title: 'B', chars: 'x' }], chapters: [] });
+    assert.equal(w.setup.aiChars, true);
+    assert.deepEqual(w.outline.map(x => x.chars), [2500, undefined]);
+    assert.deepEqual(store.nextPart({ chapterChars: 5000, partChars: 2000 }, 0, 2500), { last: true, target: 2500 });
+});
+
 // ---- report -----------------------------------------------------------------------------------------------------
 let failed = 0;
 for (const [ok, name, e] of results) {

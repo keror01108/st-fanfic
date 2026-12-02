@@ -4,6 +4,7 @@ import { $id, chatKey, clampInt, ctx, esc, getSettings, hasChat, resolvedTransla
 import { hooks, listPages, secOpen, ui, workSecClosed, workSecOpen } from './state.js';
 import { loadBookEntries, presetChoice, presetPicks, readPresetBlocks, WI_MODES } from './gather.js';
 import {
+    chapterCharsValue,
     chapterOf,
     deleteAllData,
     discardLocalCopy,
@@ -133,6 +134,7 @@ function openPanel() {
     }
     $id('stff_overlay').classList.add('open');
     setPageInert(true);
+    pushBackEntry();
     renderAll();
     $id('stff_overlay').querySelector('.stff-window')?.focus({ preventScroll: true });
     loadChatData();
@@ -152,7 +154,12 @@ function loadChatData() {
     });
 }
 
-function closePanel() {
+function closePanel({ fromHistory = false } = {}) {
+    if (!fromHistory && historyEntry) {
+        // take our entry off the history again (its popstate finds historyEntry off and does nothing)
+        historyEntry = false;
+        try { history.back(); } catch { /* no history API */ }
+    }
     $id('stff_overlay')?.classList.remove('open');
     ui.apiEdit = null;
     setPageInert(false);
@@ -160,6 +167,44 @@ function closePanel() {
     ui.returnFocus = null;
     if (back?.isConnected && typeof back.focus === 'function') back.focus({ preventScroll: true });
     else $id('extensionsMenuButton')?.focus?.({ preventScroll: true });
+}
+
+// ---- the phone's back button ------------------------------------------------------------
+// On a phone, "back" would leave SillyTavern's page, and everything being made with it. While the panel is open, one
+// history entry of ours sits on top: back goes one step back inside the panel (an editor closes, the work page goes
+// to the list, the settings go to where they were opened from) and, on the list, closes the panel.
+let historyEntry = false;
+
+function pushBackEntry() {
+    if (historyEntry) return;
+    try {
+        history.pushState({ stffPanel: true }, '');
+        historyEntry = true;
+    } catch { /* no history API */ }
+}
+
+function onPopState() {
+    if (!historyEntry) return;
+    historyEntry = false;
+    if (!isOpen()) return;
+    if (stepBack()) pushBackEntry();
+    else closePanel({ fromHistory: true });
+}
+
+/** One step back inside the panel; false on the list (nowhere to go back to). */
+function stepBack() {
+    if (document.querySelector('.popup[open], dialog[open]')) return true;   // a question is open: answered first
+    if (ui.editing) { ui.editing = null; renderWorkLower(); return true; }
+    if (ui.view === 'editfic') { closeEditFic(); return true; }
+    if (ui.view === 'wi') { ui.view = 'settings'; renderAll(); return true; }
+    if (ui.view === 'settings') {
+        ui.view = ui.backView === 'work' && findFic(ui.openFicId) ? 'work' : 'list';
+        ui.apiEdit = null;
+        renderAll();
+        return true;
+    }
+    if (ui.view === 'work') { ui.view = 'list'; renderAll(); return true; }
+    return false;
 }
 
 /** While the panel is open the page behind it can't be reached with the keyboard or a screen reader. */
@@ -236,7 +281,8 @@ function rerenderView() {
 }
 
 function busyHtml() {
-    return `<button class="stff-primary" data-act="stop"><i class="fa-solid fa-stop"></i> 중지</button><span class="stff-bar-info" role="status"><i class="fa-solid fa-spinner fa-spin"></i> ${esc(busy.label)}</span>`;
+    const away = busy.chatId !== chatKey();
+    return `<button class="stff-primary" data-act="stop"><i class="fa-solid fa-stop"></i> 중지</button><span class="stff-bar-info" role="status" ${away ? 'title="다른 채팅에서 시작한 작업이에요. 끝나면 그 채팅에 저장돼요."' : ''}><i class="fa-solid fa-spinner fa-spin"></i> ${esc(busy.label)}${away ? ' (다른 채팅)' : ''}</span>`;
 }
 
 /** Buttons shown in every view when needed: 저장 안 됨, 응답 원문 (a request failed), 원문/번역. */
@@ -324,7 +370,7 @@ function renderList() {
     const page = Math.min(Math.max(1, listPages.get(key) ?? 1), pages);
     listPages.set(key, page);
     const fics = all.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-    const loading = busy && busy.what === 'list' && busy.site === ui.selSite && busy.mode === ui.selMode && page === 1
+    const loading = busy && busy.what === 'list' && busy.chatId === chatKey() && busy.site === ui.selSite && busy.mode === ui.selMode && page === 1
         ? `<div class="stff-loading"><i class="fa-solid fa-spinner fa-spin"></i> ${busy.label === '목록 만드는 중' ? '팬들이 글을 올리는 중…' : esc(busy.label)}</div>`
         : '';
     const empty = !all.length && !loading
@@ -744,7 +790,11 @@ function onInput(e) {
         if (t.type === 'number') scheduleWorkRedraw(700);
         return;
     }
-    if (t.dataset.wo !== undefined) { applyOutlineField(t); return; }
+    if (t.dataset.wo !== undefined) {
+        applyOutlineField(t);
+        if (t.type === 'number') scheduleWorkRedraw(700);
+        return;
+    }
     switch (t.id) {
         case 'stff_topic': ui.topicText = t.value; return;
         case 'stff_s_langcustom': getSettings().customLanguage = t.value; saveSettings(); return;
@@ -804,6 +854,7 @@ function applyWorkField(t, rerender) {
     const d = getSettings().workDefaults;
     if (key === 'brief') w.brief = t.value;
     else if (key === 'plot') w.setup.plot = t.value;
+    else if (key === 'aiChars') w.setup.aiChars = !!t.checked;
     else if (key === 'kind') w.setup.kind = t.value === 'oneshot' ? 'oneshot' : 'series';
     else if (key === 'status') w.setup.status = STATUSES.includes(t.value) ? t.value : 'complete';
     else {
@@ -833,7 +884,12 @@ function applyOutlineField(t) {
     touchWork(f);
     const row = f.work?.outline?.[Number(t.dataset.i)];
     if (!row) return;
-    row[t.dataset.wo === 'title' ? 'title' : 'plan'] = t.value;
+    if (t.dataset.wo === 'chars') {
+        const n = chapterCharsValue(t.value);
+        if (n) row.chars = n; else delete row.chars;
+    } else {
+        row[t.dataset.wo === 'title' ? 'title' : 'plan'] = t.value;
+    }
     saveChatStoreSoon();
 }
 
@@ -849,11 +905,14 @@ async function onChange(e) {
         return;
     }
     if (t.dataset.w !== undefined) {
-        if (t.tagName === 'SELECT') { applyWorkField(t, false); setTimeout(() => { renderWork(); renderBar(); }, 0); }
+        if (t.tagName === 'SELECT' || t.type === 'checkbox') { applyWorkField(t, false); setTimeout(() => { renderWork(); renderBar(); }, 0); }
         else if (t.type === 'number') { applyWorkField(t, false); scheduleWorkRedraw(250); }
         return;
     }
-    if (t.dataset.wo !== undefined) return;
+    if (t.dataset.wo !== undefined) {
+        if (t.type === 'number') { applyOutlineField(t); scheduleWorkRedraw(250); }
+        return;
+    }
     if (t.classList.contains('stff-af-kind') || t.classList.contains('stff-af-vxmode')) { syncApiFormKind(t.closest('.stff-api-form')); return; }
     if (t.classList.contains('stff-af-modelsel')) {
         if (t.value) t.closest('.stff-api-form').querySelector('.stff-af-model').value = t.value;
@@ -991,7 +1050,7 @@ let shownChat = null;   // the chat the panel's state belongs to
 
 function onChatChanged() {
     const chat = chatKey();
-    if (busy && busy.chatId !== chat) busy.controller.abort();
+    // a running task is not stopped: it finishes into the chat it was started in (see runTask)
     // the same chat was only loaded again (a reload, another extension): what is open and being typed stays
     if (chat && chat === shownChat) return;
     shownChat = chat;
@@ -1009,6 +1068,7 @@ function onChatChanged() {
 
 (function init() {
     Object.assign(hooks, { renderBar, rerenderView: rerenderForTask, renderAll });
+    window.addEventListener('popstate', onPopState);
     const { eventSource, event_types } = ctx();
     eventSource.on(event_types.APP_READY, () => {
         getSettings();

@@ -32,6 +32,11 @@ export const workSecClosed = new Set();
 export const apiModelCache = new Map();
 export const secOpen = new Set(['conn']);
 
+// What a running task keeps of the chat it was started in (macros keep using its names after a chat change)
+export const taskState = {
+    names: null,           // { char, user }
+};
+
 // Screens register their redraw functions here, so the generation code does not import the screens
 export const hooks = {
     renderBar: () => {},

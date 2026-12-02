@@ -4,12 +4,15 @@ import { $id, esc, getSettings, resolvedTranslation } from './core.js';
 import { hooks, ui, workSecClosed, workSecOpen } from './state.js';
 import {
     chapterChars,
+    chapterCharsValue,
+    chapterSize,
     ficLanguage,
     findFic,
     fmtBytes,
     getChatStore,
     hasText,
     nextPart,
+    outlineHasChars,
     STATUS_LABEL,
     STATUSES,
     storeSizes,
@@ -82,7 +85,7 @@ function workSetupHtml(f) {
         <label>형태<select data-w="kind" ${lock}><option value="oneshot" ${oneshot ? 'selected' : ''}>단편</option><option value="series" ${oneshot ? '' : 'selected'}>연재 (여러 화)</option></select></label>
         <label>상태<select data-w="status" ${lock}>${STATUSES.map(k => `<option value="${k}" ${st.status === k ? 'selected' : ''}>${STATUS_LABEL[k]}</option>`).join('')}</select></label>
         ${oneshot ? '' : `<label>${totalLabel}<input type="number" data-w="total" ${lock} min="1" value="${st.total}"></label>`}
-        <label>${oneshot ? '전체 분량' : '회별 분량'} (글자)<input type="number" data-w="chapterChars" ${lock} min="500" max="50000" step="500" value="${st.chapterChars}"></label>
+        <label>${oneshot ? '전체 분량' : (outlineHasChars(f.work) ? '회별 분량 (개요에 글자 수가 없는 화)' : '회별 분량')} (글자)<input type="number" data-w="chapterChars" ${lock} min="500" max="50000" step="500" value="${st.chapterChars}"></label>
         <label>한 번에 쓸 분량 (글자)<input type="number" data-w="partChars" ${lock} min="300" max="10000" step="100" value="${st.partChars}"></label>
         <label>댓글 한 번에<input type="number" data-w="commentCount" ${lock} min="1" max="30" value="${st.commentCount}"></label>
     </div>
@@ -101,13 +104,20 @@ function workBriefHtml(f) {
 
 function workOutlineHtml(f) {
     const w = f.work;
+    const lock = lockAttr(f);
+    // a length field per chapter once the model decides them (or any chapter already has one)
+    const showChars = w.setup.aiChars || outlineHasChars(w);
     const rows = w.outline.map((c, i) => `<div class="stff-orow">
-        <div class="stff-orow-head"><b>${esc(SITE_WORDS[f.site].chapter(i + 1))}</b><input type="text" data-wo="title" data-i="${i}" ${lockAttr(f)} aria-label="${i + 1}화 제목" value="${esc(c.title)}" placeholder="제목">${c.title_tr ? `<small>${esc(c.title_tr)}</small>` : ''}</div>
-        <textarea data-wo="plan" data-i="${i}" ${lockAttr(f)} aria-label="${i + 1}화 개요" rows="2" placeholder="이 화에서 일어날 일">${esc(c.plan)}</textarea>
+        <div class="stff-orow-head"><b>${esc(SITE_WORDS[f.site].chapter(i + 1))}</b><input type="text" data-wo="title" data-i="${i}" ${lock} aria-label="${i + 1}화 제목" value="${esc(c.title)}" placeholder="제목">${c.title_tr ? `<small>${esc(c.title_tr)}</small>` : ''}</div>
+        <textarea data-wo="plan" data-i="${i}" ${lock} aria-label="${i + 1}화 개요" rows="2" placeholder="이 화에서 일어날 일">${esc(c.plan)}</textarea>
+        ${showChars ? `<label class="stff-orow-chars">글자 수<input type="number" data-wo="chars" data-i="${i}" ${lock} min="500" max="50000" step="100" value="${chapterCharsValue(c.chars) || ''}" placeholder="${w.setup.chapterChars} (회별 분량)" aria-label="${i + 1}화 글자 수"></label>` : ''}
     </div>`).join('');
     const canAdd = w.setup.kind === 'series' && w.setup.status === 'ongoing' && w.outline.length;
+    const per = Number(f.length) ? `${num(f.length)}${f.site === 'ao3' ? '단어' : '자'} · ${num(f.chapters)}화` : '';
     return `<p class="stff-whint">화마다 제목과 할 일을 짧게 정해요. 없어도 본문은 쓸 수 있고, 고쳐 두면 그대로 따라 써요.</p>
         ${rows || '<p class="stff-whint">아직 개요가 없어요.</p>'}
+        <label class="stff-check stff-wcheck"><input type="checkbox" data-w="aiChars" ${lock} ${w.setup.aiChars ? 'checked' : ''}><span>개요를 만들 때 화별 글자 수도 AI가 정하기</span></label>
+        <p class="stff-whint">켜면 AI가 목록에 나온 분량${per ? `(${per})` : ''}과 작품 소개를 보고 화마다 글자 수를 정해요. 조용한 화는 짧게, 중요한 화는 길게 나눠요. 정한 글자 수는 위의 칸에서 고칠 수 있고, 비워 둔 화는 회별 분량을 써요.</p>
         <div class="stff-wrow">
             <button class="stff-btn" data-act="w-outline" ${busy ? 'disabled' : ''}>${w.outline.length ? '개요 다시 만들기' : '개요 만들기'}</button>
             ${canAdd ? `<button class="stff-btn" data-act="w-outline-add" ${busy ? 'disabled' : ''}>다음 화 개요 추가</button>` : ''}
@@ -166,6 +176,7 @@ function workLowerHtml(f) {
     const ci = Math.min(Math.max(0, ui.openChapter), st.total - 1);
     const ch = w.chapters[ci] ?? { parts: [], done: false, comments: [] };
     const len = chapterChars(ch);
+    const size = chapterSize(w, ci);
     const mine = busy?.ficId === f.id;
     const translation = resolvedTranslation();
 
@@ -177,8 +188,8 @@ function workLowerHtml(f) {
     const untranslated = translation && ch.parts.some(p => p.trLang !== translation) && !sameLanguage(translation, ficLanguage(f));
     const canWrite = !busy;
     const textCtl = `<div class="stff-wrow stff-wctl">
-        <span class="stff-wcount">${num(len)} / ${num(st.chapterChars)}자${ch.done ? ' · 이 화 완료' : ''}</span>
-        ${!ch.done ? `<button class="stff-btn primary" data-act="w-write" ${canWrite ? '' : 'disabled'}><i class="fa-solid fa-feather"></i> ${ch.parts.length ? '이어 쓰기' : '쓰기 시작'} (약 ${num(nextPart(st, len).target)}자)</button>` : ''}
+        <span class="stff-wcount">${num(len)} / ${num(size)}자${chapterCharsValue(w.outline[ci]?.chars) ? ' (개요)' : ''}${ch.done ? ' · 이 화 완료' : ''}</span>
+        ${!ch.done ? `<button class="stff-btn primary" data-act="w-write" ${canWrite ? '' : 'disabled'}><i class="fa-solid fa-feather"></i> ${ch.parts.length ? '이어 쓰기' : '쓰기 시작'} (약 ${num(nextPart(st, len, size).target)}자)</button>` : ''}
         ${!ch.done && ch.parts.length ? `<button class="stff-btn" data-act="w-end" ${canWrite ? '' : 'disabled'} title="더 쓰지 않고 이 화를 끝난 것으로 해요">여기서 이 화 끝내기</button>` : ''}
         ${ch.parts.length ? `<button class="stff-btn" data-act="w-redo" ${canWrite ? '' : 'disabled'}>마지막 부분 다시 쓰기</button><button class="stff-btn" data-act="w-dellast" ${canWrite ? '' : 'disabled'}>마지막 부분 지우기</button>` : ''}
         ${untranslated ? `<button class="stff-btn" data-act="w-tr" ${canWrite ? '' : 'disabled'}><i class="fa-solid fa-language"></i> 이 화 번역</button>` : ''}

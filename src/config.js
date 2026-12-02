@@ -254,6 +254,7 @@ Build on the work's premise, tags and summary, the canon in <canon>, and the use
     outline_format: `OUTPUT FORMAT: Return ONLY a JSON object, with no code fences and no commentary:
 {"chapters": [{"title": "", "title_tr": "", "plan": ""}]}
 {{title_tr_rule}} Escape double quotes inside strings.`,
+    outline_chars: `Also decide how long each chapter is and give it as "chars" in every chapter object: a whole number of characters of story text, between 500 and 50000. Base the lengths on the listing in <work>: it gives the work's length as {{length}} over {{chapters}} chapter(s), about {{per}} characters per chapter on average. Keep the chapters close to that length overall, but let them differ the way a real author's chapters do: a quiet or transitional chapter is shorter, a turning point, a confession or the ending is longer.`,
     write_task: `Write the next passage of chapter {{n}} of the work in <work>, continuing exactly where <chapter_so_far> ends (or opening the chapter if nothing is written yet). Follow the chapter plan in <outline> if there is one. Write about {{chars}} characters{{words}} of new story text. Do not repeat, summarize or rewrite what is already written.`,
     write_mid: `Do not end the chapter yet: stop at a natural pause in the middle of it.`,
     write_end_next: `This passage ends chapter {{n}}: bring the chapter to a natural close that leads into the next chapter.`,
@@ -317,6 +318,7 @@ export const PROMPT_LABELS = {
     outline_abandoned: '개요 · 미완 (연재 중단)',
     outline_add: '개요 · 한 화 추가 ({{n}}=화)',
     outline_format: '개요 · 출력 형식 (고치면 결과를 못 읽을 수 있어요)',
+    outline_chars: '개요 · 화별 글자 수를 AI가 정할 때 ({{length}}=목록의 분량, {{chapters}}=화수, {{per}}=화당 평균 글자 수)',
     write_task: '본문 · 이어 쓰기 ({{n}}=화, {{chars}}=분량)',
     write_mid: '본문 · 화 중간에서 멈추기',
     write_end_next: '본문 · 화 끝내기 (다음 화가 있을 때)',

@@ -1,6 +1,7 @@
 // Material sent to the model: prompt items, chat text, macros, memory of other extensions, world info, presets, Slop-killer
 import { DEFAULT_PROMPTS, MODULE } from './config.js';
 import { clampInt, ctx, getSettings, truncate } from './core.js';
+import { taskState } from './state.js';
 import { getChatStore } from './store.js';
 
 function fillTpl(template, vars = {}) {
@@ -87,7 +88,10 @@ function isReadableMessage(m) {
 function substitute(text) {
     try {
         const c = ctx();
-        return typeof c.substituteParams === 'function' ? c.substituteParams(text) : text;
+        if (typeof c.substituteParams !== 'function') return text;
+        // a task keeps the names of the chat it was started in, also when another chat is opened meanwhile
+        const n = taskState.names;
+        return n ? c.substituteParams(text, n.user, n.char) : c.substituteParams(text);
     } catch (e) {
         console.warn(`[${MODULE}] macro substitution failed`, e);
         return text;

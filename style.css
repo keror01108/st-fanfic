@@ -2022,3 +2022,30 @@
 .stff-editfic-form textarea {
     resize: vertical;
 }
+
+/* ---- 0.6.0: chapter lengths in the outline -------------------------------------------- */
+.stff-orow-chars {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: #666;
+}
+
+.stff-overlay .stff-page .stff-orow-chars input[type="number"] {
+    width: 9em;
+}
+
+.stff-wcheck {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 13.5px;
+    color: #333;
+    cursor: pointer;
+}
+
+.stff-overlay .stff-page .stff-wcheck input[type="checkbox"] {
+    width: auto;
+}

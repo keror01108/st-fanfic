@@ -53,6 +53,7 @@ function newCache(key, chatId) {
     };
 }
 let cache = newCache(null, null);
+let kept = null;   // data of the chat the last task was started in (opened again as is when that chat is opened again)
 
 function emptyStore() {
     return { lists: {}, wi: { mode: getSettings().includeWorldInfo === false ? 'off' : 'auto', picks: {} }, fandom: '', rev: 0 };
@@ -104,8 +105,14 @@ export async function ensureStore() {
         if (cache.loading) return cache.loading;
     } else {
         const earlier = cache;
-        cache = newCache(key, currentChatId());
+        // back in the chat of a task that was started there (it may still be running): its data, as the task left it
+        cache = kept && kept.key === key && kept.ready && !kept.dead ? kept : newCache(key, currentChatId());
         flushSave(earlier);   // a save still waiting for the earlier chat runs now, with its own data
+        if (cache.ready) {
+            // a task's results that could not be saved while another chat was open (no pointer there yet)
+            if (cache.failedAt) runSave(cache);
+            return cache.store;
+        }
     }
     const c = cache;
     c.error = '';
@@ -493,8 +500,33 @@ export function saveFailed() {
 }
 
 /** Saves a moment later (changes made meanwhile go into the same save). */
-export function saveChatStoreSoon() {
+/**
+ * The data of the open chat, as a handle a task keeps: when another chat is opened while it runs, its results still
+ * go into (and are saved with) the chat it was started in.
+ */
+export function dataHandle() {
     const c = cache;
+    if (!c.ready || c.key !== chatKey()) return null;
+    kept = c;
+    return c;
+}
+
+/** Is this work still in that chat's data (not deleted meanwhile)? */
+export function ficAlive(c, f) {
+    return !!c && !c.dead && allFics(c.store).includes(f);
+}
+
+/** The lists of a handle's chat. */
+export function handleStore(c) {
+    return c?.ready && !c.dead ? c.store : null;
+}
+
+/** Is a handle's chat the one open now? */
+export function handleIsOpen(c) {
+    return !!c && c.key === chatKey() && cache === c;
+}
+
+export function saveChatStoreSoon(c = cache) {
     if (!c.ready) return;
     c.store.rev++;
     clearTimeout(c.timer);
@@ -502,8 +534,7 @@ export function saveChatStoreSoon() {
 }
 
 /** Saves now. Returns false when the save failed. */
-export async function saveChatStoreNow() {
-    const c = cache;
+export async function saveChatStoreNow(c = cache) {
     if (!c.ready) return true;
     c.store.rev++;
     clearTimeout(c.timer);
@@ -783,6 +814,7 @@ function defaultSetup(f) {
         partChars: clampInt(d.partChars, 300, 10000, 2000),
         commentCount: clampInt(d.commentCount, 1, 30, 6),
         plot: '',
+        aiChars: false,      // the outline also decides each chapter's length
     };
 }
 
@@ -808,9 +840,28 @@ export function chapterOf(w, ci) {
 
 export const charCount = (t) => Array.from(String(t ?? '')).length;
 
-/** How much the next part of a chapter asks for (`written` = characters it has so far), and whether it ends the chapter. */
-export function nextPart(setup, written) {
-    const remaining = setup.chapterChars - written;
+/** A chapter length as typed or as the model gave it: 500–50000 characters, 0 = not set. */
+export function chapterCharsValue(v) {
+    const n = Math.round(Number(String(v ?? '').replace(/[^\d.]/g, '')));
+    return Number.isFinite(n) && n > 0 ? Math.min(50000, Math.max(500, n)) : 0;
+}
+
+/** Length of chapter `ci`: the one its outline row gives (decided by the model or typed), else the setup's. */
+export function chapterSize(w, ci) {
+    return chapterCharsValue(w?.outline?.[ci]?.chars) || w.setup.chapterChars;
+}
+
+/** Does any outline row give its own length? */
+export function outlineHasChars(w) {
+    return !!w?.outline?.some(x => chapterCharsValue(x?.chars));
+}
+
+/**
+ * How much the next part of a chapter asks for (`written` = characters it has so far, `size` = the chapter's length),
+ * and whether it ends the chapter.
+ */
+export function nextPart(setup, written, size = setup.chapterChars) {
+    const remaining = size - written;
     const last = remaining <= setup.partChars * 1.25;
     return { last, target: Math.max(200, last ? Math.max(remaining, Math.round(setup.partChars * 0.5)) : setup.partChars) };
 }
@@ -848,10 +899,16 @@ export function cleanWork(w) {
         partChars: clampInt(st.partChars, 300, 10000, 2000),
         commentCount: clampInt(st.commentCount, 1, 30, 6),
         plot: str(st.plot, 20000),
+        aiChars: st.aiChars === true,
     };
     if (setup.kind === 'oneshot') setup.total = 1;
     const outline = (Array.isArray(w.outline) ? w.outline : []).filter(x => x && typeof x === 'object')
-        .map(x => ({ title: str(x.title, 200), title_tr: str(x.title_tr, 200), plan: str(x.plan, 2000) }));
+        .map((x) => {
+            const row = { title: str(x.title, 200), title_tr: str(x.title_tr, 200), plan: str(x.plan, 2000) };
+            const chars = chapterCharsValue(x.chars);
+            if (chars) row.chars = chars;
+            return row;
+        });
     const chapters = (Array.isArray(w.chapters) ? w.chapters : []).map((ch) => {
         if (!ch || typeof ch !== 'object') return { parts: [], done: false, comments: [] };
         const parts = (Array.isArray(ch.parts) ? ch.parts : []).filter(p => p && typeof p.text === 'string' && p.text.trim()).map(p => ({
