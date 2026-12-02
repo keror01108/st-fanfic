@@ -151,7 +151,7 @@ export function apiRoute(api) {
     return route;
 }
 
-export async function callCustomApi(api, messages, signal, maxTokens = 0) {
+export async function callCustomApi(api, messages, signal, maxTokens = 0, info = null) {
     if (!String(api.model ?? '').trim()) throw new Error(`"${api.name}"에 모델이 정해지지 않았어요. 팬픽 창 설정의 연결에서 모델을 적어 주세요.`);
     const body = {
         ...apiRoute(api),
@@ -172,13 +172,21 @@ export async function callCustomApi(api, messages, signal, maxTokens = 0) {
         if (api.kind === 'vertex' && !vertexUsesProxy(api) && /key is required|Service Account|not found|credentials|401|403/i.test(msg)) {
             hint = ' — 실리태번 API 연결 화면(Chat Completion → Google Vertex AI)에 Vertex 키나 서비스 계정 JSON을 저장했는지, 인증 방식이 맞는지 확인해 주세요.';
         } else if (usesStoredSecret(api) && /401|403|unauthori[sz]ed|invalid.*key|api key|forbidden/i.test(msg)) {
-            hint = ' — 실리태번 키 저장소에서 이 API의 키("팬픽 피드 · 이름")가 지워졌거나 바뀌었을 수 있어요. API 수정에서 키를 다시 입력해 주세요.';
+            hint = ' — 실리태번 키 저장소에서 이 API의 키("깡깡 팬픽션 · 이름", 0.6.2까지 저장한 키는 "팬픽 피드 · 이름")가 지워졌거나 바뀌었을 수 있어요. API 수정에서 키를 다시 입력해 주세요.';
         }
         throw new Error(`${api.name}: ${msg}${hint}`);
     }
     const out = replyText(json);
     if (out == null) throw new Error(`${api.name}: 응답에서 글을 찾지 못했어요.`);
+    if (info) info.finish = finishReason(json);
     return out;
+}
+
+/** Why the model stopped, when the reply says so ('length' = it hit the token limit); null when unknown. */
+function finishReason(json) {
+    const ch = json?.choices?.[0];
+    const r = ch?.finish_reason ?? ch?.finishReason ?? json?.stop_reason ?? json?.candidates?.[0]?.finishReason ?? null;
+    return r == null ? null : String(r);
 }
 
 function modelIds(json) {
@@ -232,9 +240,13 @@ export async function listProfileModels(profile) {
     return modelIds(await postBackend('/api/backends/chat-completions/status', body));
 }
 
-/** Sends a list of { role, content } messages through the chosen connection and returns the reply text. */
-export async function callModel(messages, signal, connValue, modelOverride = '', tokenLimit = 0) {
+/**
+ * Sends a list of { role, content } messages through the chosen connection and returns the reply text. `info`, when
+ * given, gets `finish`: why the model stopped, where the connection tells (null otherwise).
+ */
+export async function callModel(messages, signal, connValue, modelOverride = '', tokenLimit = 0, info = null) {
     const c = ctx();
+    if (info) info.finish = null;
     const s = getSettings();
     const conn = resolveConnection(connValue);
     const forced = String(modelOverride ?? '').trim();
@@ -243,7 +255,7 @@ export async function callModel(messages, signal, connValue, modelOverride = '',
 
     if (conn.type === 'api') {
         if (!conn.api) throw new Error('골라 둔 API가 지워졌어요. 팬픽 창 설정의 연결에서 다시 골라 주세요.');
-        return callCustomApi(forced ? { ...conn.api, model: forced } : conn.api, messages, signal, maxTokens);
+        return callCustomApi(forced ? { ...conn.api, model: forced } : conn.api, messages, signal, maxTokens, info);
     }
     if (conn.type === 'profile') {
         if (!connectionManagerOn()) throw new Error('Connection Manager 확장이 꺼져 있어요. 다른 연결을 고르거나 확장을 다시 켜 주세요.');
@@ -253,12 +265,15 @@ export async function callModel(messages, signal, connValue, modelOverride = '',
         const model = forced || String(s.modelOverrides[conn.profile.id] ?? '').trim();
         const prompt = svc.constructPrompt(messages, conn.profile.id);
         const vertex = vertexProfileFields(conn.profile);
+        // the whole reply (to see why the model stopped), its text read the way SillyTavern reads it
+        const raw = typeof c.extractMessageFromData === 'function';
+        const apiType = c.CONNECT_API_MAP?.[conn.profile.api]?.selected === 'openai' ? 'openai' : 'textgenerationwebui';
         let res;
         try {
             res = await svc.sendRequest(conn.profile.id, prompt, maxTokens, {
                 stream: false,
                 signal,
-                extractData: true,
+                extractData: !raw,
                 // Merging the preset rebuilds the request from the preset's settings; Vertex loses its sign-in fields that way
                 includePreset: !vertex && presetFitsProfile(conn.profile),
                 includeInstruct: true,
@@ -269,6 +284,10 @@ export async function callModel(messages, signal, connValue, modelOverride = '',
             throw new Error(`${conn.profile.name ?? '연결 프로필'}: ${msg}`, { cause: e });
         }
         if (typeof res === 'string') return res;
+        if (raw) {
+            if (info) info.finish = finishReason(res);
+            return String(c.extractMessageFromData(res, apiType) ?? '');
+        }
         return res?.content ?? '';
     }
 

@@ -87,8 +87,8 @@ export function exportWorkMarkdown(f) {
 export function readWorkFile(text) {
     let json;
     try { json = JSON.parse(text); } catch { throw new Error('JSON 파일을 읽지 못했어요.'); }
-    if (json?.format !== EXPORT_FORMAT || !json.fic || typeof json.fic !== 'object') throw new Error('팬픽 피드에서 내보낸 작품 파일(JSON)이 아니에요.');
-    if (Number(json.version) > EXPORT_VERSION) throw new Error('더 새 버전의 팬픽 피드에서 내보낸 파일이에요. 확장을 업데이트한 뒤 가져와 주세요.');
+    if (json?.format !== EXPORT_FORMAT || !json.fic || typeof json.fic !== 'object') throw new Error('깡깡 팬픽션(팬픽 피드)에서 내보낸 작품 파일(JSON)이 아니에요.');
+    if (Number(json.version) > EXPORT_VERSION) throw new Error('더 새 버전의 깡깡 팬픽션에서 내보낸 파일이에요. 확장을 업데이트한 뒤 가져와 주세요.');
     const o = json.fic;
     if (!SITES[o.site]) throw new Error('파일의 사이트를 알 수 없어요.');
     const mode = o.mode === 'real' ? 'real' : 'work';

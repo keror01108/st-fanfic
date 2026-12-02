@@ -1,6 +1,6 @@
 // Material sent to the model: prompt items, chat text, macros, memory of other extensions, world info, presets, Slop-killer
 import { DEFAULT_PROMPTS, MODULE } from './config.js';
-import { clampInt, ctx, getSettings, truncate } from './core.js';
+import { chatKey, clampInt, ctx, getSettings, truncate } from './core.js';
 import { taskState } from './state.js';
 import { getChatStore } from './store.js';
 
@@ -85,14 +85,30 @@ function isReadableMessage(m) {
 // ---------------------------------------------------------------------------
 // Macros: SillyTavern macros, ST-Prompt-Template (EJS) and Tavern Helper's variable macros
 // ---------------------------------------------------------------------------
-function substitute(text) {
+// macros whose value doesn't depend on the open chat (time, dice, formatting, comments)
+const CHAT_FREE_MACRO = /^\s*(?:newline|trim|noop|time|date|weekday|isotime|isodate|time_utc[^{}]*|random\b[^{}]*|roll\b[^{}]*|\/\/[^{}]*)\s*$/i;
+
+/** SillyTavern macros. `forScreen`: for showing in the open chat's window, never with a running task's names. */
+function substitute(text, forScreen = false) {
     try {
         const c = ctx();
         if (typeof c.substituteParams !== 'function') return text;
         // a task keeps the names of the chat it was started in, also when another chat is opened meanwhile
-        const n = taskState.names;
-        return n ? c.substituteParams(text, n.user, n.char) : c.substituteParams(text);
+        const n = forScreen ? null : taskState.names;
+        if (!n) return c.substituteParams(text);
+        if (taskState.chat && chatKey() !== taskState.chat) {
+            // another chat is open: only the names can be filled in for the task's chat. Any other macro (a variable,
+            // the card…) would take that other chat's value, so the request stops instead
+            const named = text.replace(/\{\{\s*(char|user)\s*\}\}/gi, (m, k) => (k.toLowerCase() === 'char' ? n.char : n.user));
+            if (!named.includes('{{')) return named;
+            if (named.replace(/\{\{([^{}]*)\}\}/g, (m, k) => (CHAT_FREE_MACRO.test(k) ? '' : m)).includes('{{')) {
+                throw Object.assign(new Error('context-away'), { code: 'context-away' });
+            }
+            return c.substituteParams(named, n.user, n.char);
+        }
+        return c.substituteParams(text, n.user, n.char);
     } catch (e) {
+        if (e?.code === 'context-away') throw e;
         console.warn(`[${MODULE}] macro substitution failed`, e);
         return text;
     }
@@ -234,8 +250,8 @@ function extMemoryChosen(key) {
     return EXT_MEMORY_PATTERN.test(key) && !/^2_floating_prompt|^DEPTH_PROMPT/.test(key);
 }
 
-/** Non-empty injection slots of other extensions right now: [{ key, label, text, on }]. */
-export async function extMemorySlots() {
+/** Non-empty injection slots of other extensions right now: [{ key, label, text, on }]. `forScreen`: for the settings list. */
+export async function extMemorySlots(forScreen = false) {
     const slots = ctx().extensionPrompts ?? {};
     const out = [];
     for (const [key, p] of Object.entries(slots)) {
@@ -246,7 +262,7 @@ export async function extMemorySlots() {
         if (typeof p.filter === 'function') {
             try { if (!(await p.filter())) continue; } catch { /* keep it */ }
         }
-        const text = cleanStoryText(substitute(raw)).trim();
+        const text = cleanStoryText(substitute(raw, forScreen)).trim();
         if (text) out.push({ key, label: extMemoryLabel(key), text, on: extMemoryChosen(key) });
     }
     return out;

@@ -8,6 +8,7 @@ import {
     ficLanguage,
     findFic,
     listingDraft,
+    markChapter,
     RATING_TEXT,
     saveChatStoreSoon,
     touchWork,
@@ -97,6 +98,7 @@ export function applyEditing(f) {
     if (editingIndex(f) < 0) { ui.editing = null; return '고치던 부분이 다시 쓰였거나 지워져서 저장하지 않았어요.'; }
     const err = e.kind === 'part' ? editPart(e.ref, e.draft) : editComment(e.ref, e.draft);
     if (err) return err;
+    markChapter(f, e.ci);
     ui.editing = null;
     touchWork(f);
     saveChatStoreSoon();
@@ -105,8 +107,32 @@ export function applyEditing(f) {
 
 // ---- a listing (its own view) ---------------------------------------------------------------
 export function startEditFic(f, back) {
-    ui.editFic = { id: f.id, back, draft: listingDraft(f) };
+    const draft = listingDraft(f);
+    ui.editFic = { id: f.id, back, draft, orig: structuredClone(draft) };
     ui.view = 'editfic';
+}
+
+/** Was something typed in the listing editor? */
+export function editFicChanged() {
+    const e = ui.editFic;
+    return !!e && !!e.orig && JSON.stringify(e.draft) !== JSON.stringify(e.orig);
+}
+
+/**
+ * Puts back an editor kept when another chat was opened (see the drafts in ui.js) on the part or comment it was
+ * for: the same object when this chat's data was kept, else the one that still has the text it started from. False
+ * when there is none any more.
+ */
+export function resumeEditing(f, e) {
+    const ch = f.work?.chapters?.[e.ci];
+    const list = ch ? (e.kind === 'part' ? ch.parts : ch.comments) : [];
+    const same = (x) => (e.kind === 'part'
+        ? (x.text ?? '') === e.orig.text && (x.recap ?? '') === e.orig.recap
+        : (x.body ?? '') === e.orig.body && (x.author ?? '') === e.orig.author);
+    const ref = list.includes(e.ref) ? e.ref : list.find(same);
+    if (!ref) return false;
+    ui.editing = { ...e, ficId: f.id, ref };
+    return true;
 }
 
 function editFicHtml(f) {

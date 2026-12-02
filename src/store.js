@@ -40,12 +40,20 @@ function newCache(key, chatId) {
         error: '',            // why loading failed (shown with a retry button)
         inline: false,        // data still inside the chat file (0.3.0 and older): moved out on the next save
         pointed: false,       // the chat file is known to hold the pointer to this data
+        partial: false,       // the last save wrote the list but missed a work's files (the list's revision is incomplete)
         savedList: '',        // the list as last written (unchanged lists are not written again)
+        listHash: null,       // what the list file on the server holds, as far as known (hashText; null = no file)
+        listTried: null,      // the list last sent in a write that failed (it may have arrived all the same)
+        listOwner: '',        // the chat its list file names as its owner (see chatKey; '' = none, written by 0.6.2 and older)
         listBytes: null,      // size of the list file (null = not worked out yet)
-        savedWorks: new Map(),// 'work id' (head) / 'work id#n' (chapter n) → { text, bytes } as last written (text null: write it again)
+        savedWorks: new Map(),// 'work id' (head) / 'work id#n' (chapter n) → { hash, bytes, print, stale, tried }: see saveStore
+        missing: new Map(),   // 'work id#n' → name of a chapter file that could not be found when the work was read
         workLoads: new Map(), // work id → promise while its file is read
-        deletes: new Set(),   // files removed after the next save
+        deletes: new Map(),   // files removed after the next save → what they held when they were let go (hashText or null)
         dropWorks: new Map(), // own file of a deleted work → chapter slots it had; its chapter files are looked up when it is removed
+        conflicts: new Set(), // files another tab or device changed since this one read them: not written over (see putFile)
+        force: false,         // the next save writes over such changes (the user chose to)
+        copyOk: true,         // after a failed save: the copy on this device was kept
         timer: null,          // a save waiting to run
         saving: null,
         failedAt: 0,          // time of the last failed save (0 = saved)
@@ -54,6 +62,47 @@ function newCache(key, chatId) {
 }
 let cache = newCache(null, null);
 let kept = null;   // data of the chat the last task was started in (opened again as is when that chat is opened again)
+const inFlight = new Map();   // chat → save of it running (a new load of that chat waits for it)
+const SESSION = randomId(10); // this page load (names its copies on this device)
+
+/** 53-bit hash of a text and its length: tells whether a file holds a text without keeping the text itself. */
+function hashText(str) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+        const ch = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+    h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+    h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${str.length}`;
+}
+
+// ---- which chapters changed --------------------------------------------------------
+// A save writes only the chapters that changed, without turning the others into JSON to compare them. Every change
+// marks its chapter (markChapter); as a second check, a cheap print of each chapter (how many parts and comments, the
+// lengths of their texts) is compared with the one it had when it was last written.
+const touched = new WeakMap();   // work → numbers of its chapters changed since they were last written
+
+/** Chapter `ci` of a work was changed: its file is written with the next save. */
+export function markChapter(f, ci) {
+    const w = f?.work;
+    if (!w || !Number.isInteger(ci)) return;
+    let set = touched.get(w);
+    if (!set) touched.set(w, (set = new Set()));
+    set.add(ci);
+}
+
+const len = (v) => (typeof v === 'string' ? v.length : -1);
+function chapterPrint(ch) {
+    let s = `${ch.done ? 1 : 0}|${ch.parts.length}|${ch.comments.length}`;
+    for (const p of ch.parts) s += `|${len(p.text)},${len(p.text_tr)},${len(p.recap)},${p.trLang ?? ''},${p.at ?? ''}`;
+    for (const x of ch.comments) s += `|${len(x.body)},${len(x.body_tr)},${len(x.author)},${x.reply_to ?? ''},${x.trLang ?? ''},${len(x.time)}`;
+    return s;
+}
 
 function emptyStore() {
     return { lists: {}, wi: { mode: getSettings().includeWorldInfo === false ? 'off' : 'auto', picks: {} }, fandom: '', rev: 0 };
@@ -152,6 +201,18 @@ async function writeFile(name, text) {
     return bytes.length;
 }
 
+/**
+ * Does a file of ours exist? Asked without reading it, so that a missing file does not show up as a failed request
+ * (red) in the browser console. True when the server can't tell (it is read then).
+ */
+async function fileExists(name) {
+    try {
+        const v = (await postBackend('/api/files/verify', { urls: [`user/files/${name}`] }))?.[`user/files/${name}`];
+        if (typeof v === 'boolean') return v;
+    } catch { /* read it instead */ }
+    return true;
+}
+
 /** Removes a file. True when it is gone (removed now, or not there); false when the server could not be asked. */
 async function deleteFile(name) {
     try {
@@ -164,65 +225,105 @@ async function deleteFile(name) {
 
 // ---- loading ------------------------------------------------------------------------
 async function loadStore(c) {
+    // a save of this chat still running (from before another chat was opened) is waited for: read after it
+    const running = inFlight.get(c.key);
+    if (running) await running.catch(() => {});
+    if (cache !== c) return null;
     const meta = ctx().chatMetadata?.[MODULE];
     let store;
     let owner = '';
+    let ownerKey = '';
+    let listFound = false;
     if (meta && typeof meta === 'object' && !meta.store && (meta.lists || meta.wi || meta.fandom)) {
         // kept inside the chat file by 0.3.0 and older: moved into files right away
         store = normalizeStore(meta);
         c.inline = true;
     } else if (meta?.store) {
         c.storeId = String(meta.store).replace(/[^\w-]/g, '');
-        const file = await readJsonFile(listFileName(c.storeId));
-        if (file === null) {
+        const name = listFileName(c.storeId);
+        const text = await readTextFile(name);
+        if (text === null) {
             store = emptyStore();
-            toastr.warning('이 채팅의 팬픽 데이터 파일을 서버에서 찾지 못했어요. 비어 있는 목록으로 시작해요.', '팬픽 피드', { timeOut: 8000 });
+            toastr.warning('이 채팅의 팬픽 데이터 파일을 서버에서 찾지 못했어요. 비어 있는 목록으로 시작해요.', '깡깡 팬픽션', { timeOut: 8000 });
         } else {
+            let file;
+            try { file = JSON.parse(text); } catch { throw new Error(`팬픽 데이터 파일(${name})이 깨져서 읽지 못했어요.`); }
             store = normalizeStore(file);
             c.savedList = listCore(store);
+            c.listHash = hashText(text);
+            c.listOwner = String(file?.ownerKey ?? '');
+            listFound = true;
         }
         owner = String(meta.owner ?? '');
-        c.pointed = owner === c.chatId;
+        // which chat the files belong to: its character (or group) and chat name. The list file says so (since 0.7.0),
+        // else the pointer (0.6.1 and 0.6.2). A pointer of 0.6.0 and older only names the chat: such files go to the
+        // first chat that opens them (see below)
+        ownerKey = c.listOwner || String(meta.ownerKey ?? '');
+        c.pointed = ownerKey ? ownerKey === c.key : owner === c.chatId;
     } else {
         store = emptyStore();
     }
     if (cache !== c) return null;
     c.store = store;
+    await holdEarlierCopies(c, store);
+    if (cache !== c) return null;
     if (c.inline) {
         if (await runSave(c)) console.info(`[${MODULE}] moved this chat's fanfic data out of the chat file`);
-    } else if (owner && owner !== c.chatId) {
-        await adoptOrCopy(c, owner);
+    } else if (ownerKey ? ownerKey !== c.key : (owner && owner !== c.chatId)) {
+        await adoptOrCopy(c, owner, ownerKey);
+    } else if (listFound && c.listOwner !== c.key) {
+        // the files are this chat's, but their list file does not name it yet: it does now, before a copy of this chat
+        // file made for another character (with the same chat name and the same older pointer) could take them as its own
+        await runSave(c);
     }
     if (cache !== c) return null;
     c.ready = true;
     return store;
 }
 
-/** Is there still a chat with this id (of the open character or group)? */
-async function chatExists(chatId) {
+/**
+ * Does the chat the files belong to still exist? `ownerKey` names its character (or group) and chat (see chatKey);
+ * older pointers only name the chat, which is then looked for with the open character (or group).
+ */
+async function chatExists(chatId, ownerKey = '') {
     const x = ctx();
-    if (x.groupId) return !!x.groups?.find(g => g.id === x.groupId)?.chats?.includes(chatId);
-    const ch = x.characters?.[x.characterId];
-    if (!ch?.avatar) return true;
-    const list = await postBackend('/api/characters/chats', { avatar_url: ch.avatar, simple: true });
+    let group = x.groupId ?? null;
+    let avatar = group ? null : x.characters?.[x.characterId]?.avatar;
+    if (ownerKey) {
+        const bar = ownerKey.indexOf('|');
+        const who = ownerKey.slice(0, bar);
+        chatId = ownerKey.slice(bar + 1);
+        group = who.startsWith('g:') ? who.slice(2) : null;
+        avatar = who.startsWith('c:') ? who.slice(2) : null;
+    }
+    if (group) return !!x.groups?.find(g => g.id === group)?.chats?.includes(chatId);
+    if (!avatar) return true;
+    const list = await postBackend('/api/characters/chats', { avatar_url: avatar, simple: true });
+    // that character has no chats folder any more (deleted or renamed): its chat is gone
+    if (list?.error) return false;
     if (!Array.isArray(list)) return true;
     return list.some(v => String(v?.file_name ?? '').replace(/\.jsonl$/, '') === chatId);
 }
 
 /**
- * The pointer names another chat. When that chat still exists this one is a branch of it and gets its own copy
- * (so changes here don't show up there); when it is gone the chat was renamed and simply takes the files over.
+ * The pointer names another chat: a branch, a chat copied to another character (same name or not), or a renamed chat.
+ * When that chat still exists this one gets its own copy of the files, so the two never share (and mix) data; when it
+ * is gone, this chat takes its files over.
  */
-async function adoptOrCopy(c, owner) {
+async function adoptOrCopy(c, owner, ownerKey = '') {
     let branch = true;
-    try { branch = await chatExists(owner); } catch { /* unsure: a copy loses nothing */ }
+    try { branch = await chatExists(owner, ownerKey); } catch { /* unsure: a copy loses nothing */ }
     if (cache !== c) return;
     if (branch) {
         c.storeId = randomId(12);
         c.pointed = false;
         c.savedList = '';
+        c.listHash = null;
+        c.listTried = null;
+        c.listOwner = '';
         c.listBytes = null;
         c.savedWorks.clear();
+        c.missing.clear();
         const made = [];
         for (const f of allFics(c.store)) {
             if (!f.workFile) continue;
@@ -237,26 +338,36 @@ async function adoptOrCopy(c, owner) {
     await runSave(c, true);
 }
 
-/** Copies a work's files, as they are, to this chat's own names (nothing of it is kept in memory). */
+/**
+ * Copies a work's files, as they are, to this chat's own names (nothing of it is kept in memory). When it fails
+ * part-way, the copies already made are let go (removed with the next save, unless the work is written there first).
+ */
 async function copyWork(c, f, made) {
     const head = await readJsonFile(f.workFile);
     if (!head?.work || typeof head.work !== 'object') { f.workFile = ''; f.written = 0; return; }
     const to = workFileName(c.storeId, f.id);
     const work = { ...head.work };
-    if (Array.isArray(work.chapterFiles)) {
-        const from = work.chapterFiles.map(x => String(x ?? ''));
-        work.chapterFiles = from.map(() => '');
-        await inBatches(from.map((name, i) => [name, i]).filter(([name]) => name), 4, async ([name, i]) => {
-            const text = await readTextFile(name);
-            if (text === null) return;   // already missing there: the chapter stays empty here
-            const copy = chapterFileName(to, i);
-            made.push(copy);
-            await writeFile(copy, text);
-            work.chapterFiles[i] = copy;
-        });
+    const mine = new Map();   // copies made → hashText of what they hold
+    try {
+        if (Array.isArray(work.chapterFiles)) {
+            const from = work.chapterFiles.map(x => String(x ?? ''));
+            work.chapterFiles = from.map(() => '');
+            await inBatches(from.map((name, i) => [name, i]).filter(([name]) => name), 4, async ([name, i]) => {
+                const text = await readTextFile(name);
+                if (text === null) return;   // already missing there: the chapter stays empty here
+                const copy = chapterFileName(to, i);
+                made.push(copy);
+                await writeFile(copy, text);
+                mine.set(copy, hashText(text));
+                work.chapterFiles[i] = copy;
+            });
+        }
+        made.push(to);
+        await writeFile(to, JSON.stringify({ ...head, work }));
+    } catch (e) {
+        for (const [name, hash] of mine) c.deletes.set(name, hash);
+        throw e;
     }
-    made.push(to);
-    await writeFile(to, JSON.stringify({ ...head, work }));
     f.workFile = to;
 }
 
@@ -265,12 +376,27 @@ async function inBatches(items, size, fn) {
     for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(x => fn(x)));
 }
 
-/** Reads a work's setup, chapters and comments when it is opened. */
+/** A file of ours as text and as JSON (null when it does not exist). Throws when it can't be read or is broken. */
+async function readFileBoth(name) {
+    const text = await readTextFile(name);
+    if (text === null) return { text: null, json: null };
+    try { return { text, json: JSON.parse(text) }; } catch { throw new Error(`팬픽 데이터 파일(${name})이 깨져서 읽지 못했어요.`); }
+}
+
+/**
+ * Reads a work's setup, chapters and comments when it is opened. When it was read before with chapter files missing,
+ * those are looked for again.
+ */
 export async function loadWork(f, c = cache) {
-    if (!f || f.work || !f.workFile) return f?.work ?? null;
+    if (!f) return null;
+    if (f.work) {
+        if ([...c.missing.keys()].some(k => k.startsWith(`${f.id}#`))) await findMissingChapters(c, f);
+        return f.work;
+    }
+    if (!f.workFile) return null;
     if (c.workLoads.has(f.id)) return c.workLoads.get(f.id);
     const p = (async () => {
-        const head = await readJsonFile(f.workFile);
+        const { text: headText, json: head } = await readFileBoth(f.workFile);
         if (f.work) return f.work;
         if (head === null || !head.work || typeof head.work !== 'object') {
             toastr.warning(`"${f.title}"의 본문 파일을 서버에서 찾지 못했어요. 빈 상태로 시작해요.`);
@@ -282,50 +408,57 @@ export async function loadWork(f, c = cache) {
         const inline = !Array.isArray(head.work.chapterFiles) && Array.isArray(head.work.chapters);
         const names = inline ? [] : (Array.isArray(head.work.chapterFiles) ? head.work.chapterFiles.map(x => String(x ?? '')) : []);
         const chapters = names.map(() => null);
-        let missing = 0;
+        const found = names.map(() => null);   // { hash, bytes } of each chapter file read
+        const missing = [];
         await inBatches(names.map((name, i) => [name, i]).filter(([name]) => name), 6, async ([name, i]) => {
-            const file = await readJsonFile(name);
-            if (file?.chapter && typeof file.chapter === 'object') chapters[i] = file.chapter;
-            else missing++;
+            const { text, json } = await readFileBoth(name);
+            if (json?.chapter && typeof json.chapter === 'object') {
+                chapters[i] = json.chapter;
+                found[i] = { hash: hashText(text), bytes: byteLength(text) };
+            } else {
+                missing.push(i);
+            }
         });
         if (f.work) return f.work;
         const w = cleanWork(inline ? head.work : { ...head.work, chapters: chapters.map(ch => ch ?? { parts: [], done: false, comments: [] }) });
         if (!w) { f.workFile = ''; return null; }
-        if (missing) toastr.warning(`"${f.title}"의 화 ${missing}개 파일을 서버에서 찾지 못해서 그 화는 비어 있어요.`);
         f.work = w;
-        if (inline) c.savedWorks.set(f.id, { text: null, bytes: null });   // every file is written (in today's layout) with the next save
-        else rememberSaved(c, f);
-        // its own file still names the missing chapter files: written again with the next save
-        if (missing) c.savedWorks.get(f.id).text = null;
+        // what the files hold now (as hashes): an unchanged work is not written again. A version 1 file is written
+        // again, in today's layout, with the next save
+        c.savedWorks.set(f.id, { hash: hashText(headText), bytes: byteLength(headText), stale: inline });
+        found.forEach((x, i) => { if (x) c.savedWorks.set(`${f.id}#${i}`, { ...x, print: chapterPrint(w.chapters[i]) }); });
+        // a chapter file that could not be found keeps its place in the work's own file: it may only be out of reach
+        // for now. It is looked for again when the work is opened again; until then the chapter shows empty
+        for (const i of missing) c.missing.set(`${f.id}#${i}`, names[i]);
+        if (missing.length) toastr.warning(`"${f.title}"의 화 ${missing.length}개 파일을 서버에서 찾지 못해서 그 화는 비어 있어요. 작품을 다시 열면 다시 찾아봐요.`);
         return w;
     })().finally(() => c.workLoads.delete(f.id));
     c.workLoads.set(f.id, p);
     return p;
 }
 
+/** Looks again for chapter files of a work that were missing when it was read; a chapter found is put back if it is still empty. */
+async function findMissingChapters(c, f) {
+    let back = 0;
+    for (const [key, name] of [...c.missing]) {
+        if (!key.startsWith(`${f.id}#`)) continue;
+        const i = Number(key.slice(f.id.length + 1));
+        let got;
+        try { got = await readFileBoth(name); } catch { continue; }
+        if (!got.json?.chapter || typeof got.json.chapter !== 'object' || c.missing.get(key) !== name || !f.work) continue;
+        if (chapterHasData(f.work.chapters[i])) continue;   // written anew meanwhile: the next save asks what to keep
+        const ch = cleanWork({ chapters: [got.json.chapter] })?.chapters?.[0];
+        if (!ch) continue;
+        f.work.chapters[i] = ch;
+        c.savedWorks.set(key, { hash: hashText(got.text), bytes: byteLength(got.text), print: chapterPrint(ch) });
+        c.missing.delete(key);
+        back++;
+    }
+    if (back) toastr.success(`"${f.title}"의 화 ${back}개를 다시 찾았어요.`);
+}
+
 // ---- saving -------------------------------------------------------------------------
 const chapterHasData = (ch) => !!(ch && (ch.parts?.length || ch.comments?.length || ch.done));
-
-/** Files of a work: its head (setup, canon brief, outline, names of the chapter files) and one per chapter. */
-function workFiles(f, head) {
-    const w = f.work;
-    const out = [];
-    const chapterFiles = w.chapters.map((ch, i) => (chapterHasData(ch) ? chapterFileName(head, i) : ''));
-    w.chapters.forEach((ch, i) => {
-        if (!chapterFiles[i]) return;
-        out.push({ key: `${f.id}#${i}`, name: chapterFiles[i], text: JSON.stringify({ format: CHAPTER_FORMAT, ficId: f.id, index: i, chapter: ch }) });
-    });
-    const rest = { ...w };
-    delete rest.chapters;
-    delete rest.rev;
-    out.push({ key: f.id, name: head, text: JSON.stringify({ format: WORK_FORMAT, version: 2, ficId: f.id, work: { ...rest, chapterFiles } }) });
-    return out;
-}
-
-/** After reading a work: what its files hold now, so an unchanged work is not written again. */
-function rememberSaved(c, f) {
-    for (const x of workFiles(f, f.workFile)) c.savedWorks.set(x.key, { text: x.text, bytes: null });
-}
 
 const writtenCount = (w) => (w?.chapters ?? []).filter(ch => ch?.parts?.length).length;
 
@@ -349,6 +482,102 @@ function listData(st, sizes = false) {
  */
 const listCore = (st) => JSON.stringify(listData(st));
 
+/**
+ * Writes one of our files, unless another tab or device changed it since this one last read or wrote it: then it is
+ * left as it is, and the save stops with a conflict (see conflicts). `known` is what this one knows of the file:
+ * { hash } it holds as far as known (null: no file), { tried } a write that failed but may have arrived.
+ */
+async function putFile(c, name, text, hash, known) {
+    try {
+        if (!c.force) {
+            const queued = c.deletes.has(name);
+            // a file that should not be there yet (a new chapter, a new work) is only read when it is
+            const expectNone = (known?.hash ?? null) === null && !queued;
+            const cur = expectNone && !(await fileExists(name)) ? null : await readTextFile(name);
+            const now = cur === null ? null : hashText(cur);
+            const base = known?.hash ?? (queued ? c.deletes.get(name) : null);
+            const fine = now === hash || now === base || (known?.tried != null && now === known.tried) || (now === null && (base === null || queued));
+            if (!fine) {
+                c.conflicts.add(name);
+                return { ok: false, conflict: true };
+            }
+        }
+        const bytes = await writeFile(name, text);
+        c.deletes.delete(name);   // written anew: no longer to be removed (a removal that failed earlier must not take it)
+        return { ok: true, bytes };
+    } catch (e) {
+        console.warn(`[${MODULE}] writing ${name} failed`, e);
+        return { ok: false };
+    }
+}
+
+/**
+ * Writes the files of a work that changed: its chapters (only those changed since they were last written, see
+ * markChapter), then its own file (setup, canon brief, outline, names of the chapter files). False when one failed.
+ */
+async function saveWork(c, f) {
+    const w = f.work;
+    const head = workFileName(c.storeId, f.id);
+    const moved = f.workFile !== head;   // first save under this chat's names (a branch's copy, a restored copy)
+    const marks = touched.get(w);
+    // an empty chapter has no file; one whose file could not be found when the work was read keeps its name
+    const chapterFiles = w.chapters.map((ch, i) => (chapterHasData(ch) ? chapterFileName(head, i) : (!moved && c.missing.get(`${f.id}#${i}`)) || ''));
+    f.written = writtenCount(w);
+    let wrote = moved;
+    const have = new Set();
+    for (let i = 0; i < w.chapters.length; i++) {
+        const ch = w.chapters[i];
+        if (!chapterHasData(ch)) continue;
+        const key = `${f.id}#${i}`;
+        have.add(key);
+        const rec = c.savedWorks.get(key);
+        const print = chapterPrint(ch);
+        if (!moved && rec && !rec.stale && !marks?.has(i) && rec.print === print) continue;
+        marks?.delete(i);   // before writing: a change made while it is written marks it again
+        const text = JSON.stringify({ format: CHAPTER_FORMAT, ficId: f.id, index: i, chapter: ch });
+        const hash = hashText(text);
+        if (!moved && rec && !rec.stale && rec.hash === hash) { rec.print = print; continue; }
+        const r = await putFile(c, chapterFileName(head, i), text, hash, moved ? { hash: null, tried: rec?.tried } : rec);
+        if (!r.ok) {
+            // written again with the next save; what the file held stays known (the write may have arrived: tried)
+            c.savedWorks.set(key, { hash: rec?.hash ?? null, bytes: rec?.bytes ?? null, stale: true, tried: r.conflict ? rec?.tried : hash });
+            return false;
+        }
+        c.savedWorks.set(key, { hash, bytes: r.bytes, print });
+        c.missing.delete(key);
+        wrote = true;
+    }
+    const rest = { ...w };
+    delete rest.chapters;
+    delete rest.rev;
+    const headText = JSON.stringify({ format: WORK_FORMAT, version: 2, ficId: f.id, work: { ...rest, chapterFiles } });
+    const hash = hashText(headText);
+    const rec = c.savedWorks.get(f.id);
+    if (moved || !rec || rec.stale || rec.hash !== hash) {
+        const r = await putFile(c, head, headText, hash, moved ? { hash: null, tried: rec?.tried } : rec);
+        if (!r.ok) {
+            c.savedWorks.set(f.id, { hash: rec?.hash ?? null, bytes: rec?.bytes ?? null, stale: true, tried: r.conflict ? rec?.tried : hash });
+            return false;
+        }
+        c.savedWorks.set(f.id, { hash, bytes: r.bytes });
+        wrote = true;
+    }
+    // chapters that became empty (text and comments deleted): their files go, now that the work's own file no longer names them
+    for (const [key, rec] of [...c.savedWorks]) {
+        if (!key.startsWith(`${f.id}#`) || have.has(key)) continue;
+        c.savedWorks.delete(key);
+        if (!moved) c.deletes.set(chapterFileName(head, Number(key.slice(f.id.length + 1))), rec?.hash ?? null);
+        wrote = true;
+    }
+    f.workFile = head;
+    f.chapterSlots = w.chapters.length;
+    // size on the server: worked out again only when a file of the work changed
+    if (wrote || f.workSize == null) {
+        f.workSize = [f.id, ...have].reduce((a, key) => a + (Number(c.savedWorks.get(key)?.bytes) || 0), 0);
+    }
+    return true;
+}
+
 /** Writes what changed: the works opened and changed, then the list. Returns false when something failed. */
 async function saveStore(c, pointerToo = false) {
     const st = c.store;
@@ -358,68 +587,48 @@ async function saveStore(c, pointerToo = false) {
     // (without its pointer the data could never be found again, so nothing is written then)
     const live = () => chatKey() === c.key && !!ctx().chatMetadata;
     const meta = live() ? ctx().chatMetadata[MODULE] : null;
-    const needPointer = pointerToo || c.inline || !c.storeId
-        || (live() ? meta?.store !== c.storeId || meta?.owner !== c.chatId : !c.pointed);
+    const needPointer = pointerToo || c.inline || !c.storeId || !c.pointed
+        || (live() && (meta?.store !== c.storeId || meta?.owner !== c.chatId || meta?.ownerKey !== c.key));
     if (needPointer && !live()) return false;
+    c.partial = false;
+    c.conflicts.clear();
     if (!c.storeId) c.storeId = randomId(12);
     let ok = true;
     for (const f of allFics(st)) {
-        if (!f.work) continue;
-        const head = workFileName(c.storeId, f.id);
-        const moved = f.workFile !== head;
-        const files = workFiles(f, head);
-        f.written = writtenCount(f.work);
-        let wrote = moved;
-        let workOk = true;
-        // chapters first, the head (which names them) last
-        for (const x of files) {
-            const rec = c.savedWorks.get(x.key);
-            if (!moved && rec?.text === x.text) continue;
-            try {
-                c.savedWorks.set(x.key, { text: x.text, bytes: await writeFile(x.name, x.text) });
-                wrote = true;
-            } catch (e) {
-                console.warn(`[${MODULE}] saving "${f.title}" failed`, e);
-                ok = false;
-                workOk = false;
-                if (rec) rec.text = null;   // the file may still be there with what it had before
-                break;
-            }
-        }
-        if (!workOk) continue;
-        // chapters that became empty (text and comments deleted): their files go
-        for (const key of [...c.savedWorks.keys()]) {
-            const m = key.startsWith(`${f.id}#`) ? Number(key.slice(f.id.length + 1)) : -1;
-            if (m >= 0 && !files.some(x => x.key === key)) {
-                c.savedWorks.delete(key);
-                c.deletes.add(chapterFileName(head, m));
-                wrote = true;
-            }
-        }
-        f.workFile = head;
-        f.chapterSlots = f.work.chapters.length;
-        // size on the server: worked out again only when a file of the work changed
-        if (wrote || f.workSize == null) f.workSize = files.reduce((a, x) => { const r = c.savedWorks.get(x.key); return a + (r.bytes ??= byteLength(r.text)); }, 0);
+        if (f.work && !(await saveWork(c, f))) ok = false;
     }
     const core = listCore(st);
-    let listSaved = core === c.savedList;
+    let listSaved = core === c.savedList && c.listOwner === c.key;
     if (!listSaved) {
-        const file = JSON.stringify({ format: LIST_FORMAT, version: 1, storeId: c.storeId, chatId: c.chatId, rev: st.rev, savedAt: Date.now(), ...listData(st, true) });
-        try {
-            c.listBytes = await writeFile(listFileName(c.storeId), file);
+        const file = JSON.stringify({ format: LIST_FORMAT, version: 1, storeId: c.storeId, chatId: c.chatId, ownerKey: c.key, rev: st.rev, savedAt: Date.now(), ...listData(st, true) });
+        const hash = hashText(file);
+        const r = await putFile(c, listFileName(c.storeId), file, hash, { hash: c.listHash, tried: c.listTried });
+        if (r.ok) {
+            c.listBytes = r.bytes;
             c.savedList = core;
+            c.listHash = hash;
+            c.listTried = null;
+            c.listOwner = c.key;
             listSaved = true;
-        } catch (e) {
-            console.warn(`[${MODULE}] saving the list failed`, e);
+        } else {
+            if (!r.conflict) c.listTried = hash;
             ok = false;
         }
     }
-    if (listSaved && needPointer) {
+    // the list on the server has this revision but misses something: a copy on this device is offered even at the
+    // same revision (see newerLocalCopy)
+    if (listSaved && !ok) c.partial = true;
+    // the pointer goes into the chat file only once every file is on the server: data kept inside the chat file by an
+    // older version stays there until then
+    if (ok && needPointer) {
         if (live()) {
-            ctx().chatMetadata[MODULE] = { store: c.storeId, owner: c.chatId };
-            await ctx().saveMetadata();
-            c.inline = false;
-            c.pointed = true;
+            ctx().chatMetadata[MODULE] = { store: c.storeId, owner: c.chatId, ownerKey: c.key };
+            if (await saveMetadataWatched(c)) {
+                c.inline = false;
+                c.pointed = true;
+            } else {
+                ok = false;   // tried again with the next save (c.pointed stays off)
+            }
         } else {
             ok = false;
         }
@@ -428,24 +637,90 @@ async function saveStore(c, pointerToo = false) {
     return ok;
 }
 
+/**
+ * SillyTavern's saveMetadata() never reports a failed save (it shows its own error and returns normally), so the
+ * outcome of the chat-save request it makes is watched: window.fetch is wrapped only while this call runs and put
+ * back right after; the request itself is not touched. True only when the chat file of `c`, holding its pointer, was
+ * saved: SillyTavern may first wait for a save already running, and when another chat was opened meanwhile, the
+ * save it then makes is that chat's (not counted).
+ */
+async function saveMetadataWatched(c) {
+    let result = null;
+    const before = window.fetch;
+    const group = c.key?.startsWith('g:');
+    /** Is this save request the chat file of `c` with the pointer in it? */
+    const ours = (init) => {
+        const body = init?.body;
+        if (typeof body === 'string') {
+            const file = group ? `"id":${JSON.stringify(c.chatId)}` : `"file_name":${JSON.stringify(c.chatId)}`;
+            return body.includes(file) && body.includes(`"store":${JSON.stringify(c.storeId)}`);
+        }
+        // a compressed body can't be read: the chat open as it is sent (the body was made from it just before)
+        return chatKey() === c.key && ctx().chatMetadata?.[MODULE]?.store === c.storeId;
+    };
+    const watcher = function (input, init) {
+        const promise = before.apply(this, arguments);
+        try {
+            const url = typeof input === 'string' ? input : String(input?.url ?? input ?? '');
+            if (/\/api\/chats\/(?:group\/)?save(?:$|\?)/.test(url.replace(/^https?:\/\/[^/]+/, '')) && ours(init)) {
+                result = promise.then(res => !!res?.ok, () => false);
+            }
+        } catch { /* only watching */ }
+        return promise;
+    };
+    window.fetch = watcher;
+    try {
+        await ctx().saveMetadata();
+    } catch (e) {
+        console.warn(`[${MODULE}] saving the chat file failed`, e);
+        return false;
+    } finally {
+        if (window.fetch === watcher) window.fetch = before;
+    }
+    // no request at all (a chat without a file): nothing was saved
+    return result === null ? false : await result;
+}
+
 /** Queues the files of a work for removal (with the next save) and forgets what was saved of it. */
 function queueWorkDelete(c, f) {
     const head = f.workFile;
     const mine = ownedFile(c, head);   // never the files of the chat a branch was copied from
     if (mine) c.dropWorks.set(head, Number(f.chapterSlots) || 0);
-    for (const key of [...c.savedWorks.keys()]) {
+    for (const [key, rec] of [...c.savedWorks]) {
         if (key !== f.id && !key.startsWith(`${f.id}#`)) continue;
-        if (mine && key !== f.id) c.deletes.add(chapterFileName(head, Number(key.slice(f.id.length + 1))));
+        if (mine && key !== f.id) c.deletes.set(chapterFileName(head, Number(key.slice(f.id.length + 1))), rec?.hash ?? null);
         c.savedWorks.delete(key);
     }
+    for (const key of [...c.missing.keys()]) if (key.startsWith(`${f.id}#`)) c.missing.delete(key);
+}
+
+/**
+ * Files the data still uses: the list, the own file of every work, the chapter files of the works read (as last
+ * written) and every chapter file of the works not read. Such a file is never removed, whatever was queued earlier.
+ */
+function inUse(c) {
+    const exact = new Set(c.storeId ? [listFileName(c.storeId)] : []);
+    const prefixes = [];
+    for (const f of allFics(c.store)) {
+        const head = f.workFile;
+        if (!head) continue;
+        exact.add(head);
+        if (!f.work) { prefixes.push(head.replace(/\.json$/, '-')); continue; }
+        for (const key of c.savedWorks.keys()) if (key.startsWith(`${f.id}#`)) exact.add(chapterFileName(head, Number(key.slice(f.id.length + 1))));
+        for (const [key, name] of c.missing) if (key.startsWith(`${f.id}#`)) exact.add(name);
+    }
+    return (name) => exact.has(name) || prefixes.some(p => name.startsWith(p));
 }
 
 /**
  * Removes the files of deleted works and of emptied chapters. A deleted work's own file names its chapter files, so
- * only files that exist are asked for. What can't be removed now stays queued for the next save.
+ * only files that exist are asked for. What can't be removed now stays queued for the next save. `everything`: all
+ * of the data is being deleted (nothing is in use any more).
  */
-async function removeQueued(c) {
+async function removeQueued(c, everything = false) {
+    const used = everything ? () => false : inUse(c);
     for (const [head, slots] of [...c.dropWorks]) {
+        if (used(head)) { c.dropWorks.delete(head); continue; }
         let text;
         try { text = await readTextFile(head); } catch { continue; }
         let listed = null;
@@ -453,32 +728,41 @@ async function removeQueued(c) {
         const names = Array.isArray(listed) ? listed.map(x => String(x ?? ''))
             : text === null ? Array.from({ length: Math.min(slots, SLOT_GUESS) }, (_, i) => chapterFileName(head, i)) : [];
         c.dropWorks.delete(head);
-        c.deletes.add(head);
-        for (const name of names) if (name && ownedFile(c, name)) c.deletes.add(name);
+        c.deletes.set(head, text === null ? null : hashText(text));
+        for (const name of names) if (name && ownedFile(c, name) && !c.deletes.has(name)) c.deletes.set(name, null);
     }
-    await inBatches([...c.deletes], 6, async (name) => { if (await deleteFile(name)) c.deletes.delete(name); });
+    for (const name of [...c.deletes.keys()]) if (used(name)) c.deletes.delete(name);
+    await inBatches([...c.deletes.keys()], 6, async (name) => { if (await deleteFile(name)) c.deletes.delete(name); });
 }
 
 async function runSave(c, pointerToo = false) {
     while (c.saving) await c.saving;
     if (c.dead) return true;
-    c.saving = (async () => {
+    const job = (async () => {
         let ok;
         try { ok = await saveStore(c, pointerToo); } catch (e) { console.warn(`[${MODULE}] saving failed`, e); ok = false; }
         if (c.dead) return true;
         if (ok) {
             const was = c.failedAt;
             c.failedAt = 0;
-            dropLocalCopy(copyName(c.key));
+            c.copyOk = true;
+            await dropLocalCopy(sessionCopyName(c.key));
             if (was) hooks.renderBar();
         } else {
             c.failedAt = Date.now();
-            keepLocalCopy(c);
+            c.copyOk = await keepLocalCopy(c);
             hooks.renderBar();
         }
         return ok;
     })();
-    try { return await c.saving; } finally { c.saving = null; }
+    c.saving = job;
+    inFlight.set(c.key, job);
+    try {
+        return await job;
+    } finally {
+        c.saving = null;
+        if (inFlight.get(c.key) === job) inFlight.delete(c.key);
+    }
 }
 
 /** Runs a save that is waiting right away. */
@@ -499,7 +783,48 @@ export function saveFailed() {
     return cache.key === chatKey() && !!cache.failedAt;
 }
 
-/** Saves a moment later (changes made meanwhile go into the same save). */
+/** Did the last save of this chat's data stop because another tab or device had changed its files? */
+export function saveConflict() {
+    return cache.key === chatKey() && cache.conflicts.size > 0;
+}
+
+/** Is there data that is neither on the server nor kept on this device (closing the page would lose it)? */
+export function unsavedWithoutCopy() {
+    return [cache, kept].some(c => c && !c.dead && c.failedAt && !c.copyOk);
+}
+
+/**
+ * After a conflict: this chat's data is read again from the server. What this window had stays on this device as a
+ * copy, offered back (see newerLocalCopy). False when that copy could not be kept and `evenWithoutCopy` is off.
+ */
+export async function reloadFromServer(evenWithoutCopy = false) {
+    const c = cache;
+    if (c.key !== chatKey() || !c.ready) return false;
+    clearTimeout(c.timer);
+    c.timer = null;
+    while (c.saving) await c.saving;
+    if (c.failedAt && !c.copyOk) c.copyOk = await keepLocalCopy(c);
+    if (c.failedAt && !c.copyOk && !evenWithoutCopy) return false;
+    c.dead = true;   // nothing of what this window had is saved any more
+    if (kept === c) kept = null;
+    if (cache === c) cache = newCache(c.key, c.chatId);
+    await ensureStore();
+    return true;
+}
+
+/** After a conflict: this window's data is written over what another tab or device changed. */
+export async function forceSave() {
+    const c = cache;
+    if (!c.ready || c.key !== chatKey()) return false;
+    c.force = true;
+    try { return await saveChatStoreNow(c); } finally { c.force = false; }
+}
+
+/** The data of the open chat (null while it is not loaded), for an action that asks first and then acts on it. */
+export function openHandle() {
+    return cache.ready && cache.key === chatKey() ? cache : null;
+}
+
 /**
  * The data of the open chat, as a handle a task keeps: when another chat is opened while it runs, its results still
  * go into (and are saved with) the chat it was started in.
@@ -542,43 +867,50 @@ export async function saveChatStoreNow(c = cache) {
     return runSave(c);
 }
 
-export function warnNotSaved() {
-    toastr.error('만든 내용이 화면에는 있지만 서버에 저장되지 않았어요. 이 기기에 임시로 남겨 뒀으니, 서버 연결을 확인한 뒤 위의 "저장 안 됨 · 다시 저장"을 눌러 주세요.', '저장하지 못했어요', { timeOut: 12000 });
+/** Says that a save failed, and what to do (it depends on whether a copy is kept on this device). */
+export function warnNotSaved(c = cache) {
+    if (c.conflicts.size) {
+        toastr.warning('이 채팅의 팬픽 데이터가 다른 탭이나 기기에서 바뀌어서, 그 내용을 덮어쓰지 않고 저장을 멈췄어요. 팬픽 창 위쪽의 안내에서 어느 쪽을 남길지 골라 주세요.', '저장하지 않았어요', { timeOut: 15000 });
+    } else if (c.copyOk) {
+        toastr.error('만든 내용이 화면에는 있지만 서버에 저장되지 않았어요. 이 기기에 임시로 남겨 뒀으니, 서버 연결을 확인한 뒤 위의 "저장 안 됨 · 다시 저장"을 눌러 주세요.', '저장하지 못했어요', { timeOut: 12000 });
+    } else {
+        toastr.error('만든 내용이 화면에만 있고, 서버에도 이 기기에도 저장하지 못했어요. 이 탭을 닫거나 새로 고치지 말고, 서버 연결을 확인한 뒤 위의 "저장 안 됨 · 다시 저장"을 눌러 주세요. 중요한 작품은 작품 화면의 "JSON으로 내보내기"로 따로 받아 두세요.', '저장하지 못했어요', { timeOut: 20000 });
+    }
 }
 
-/** Takes works out of a list; their files are removed with the next save. Returns the removed works. */
-export function removeFics(site, pred) {
-    const st = getChatStore();
+/** Takes works out of a list (of the open chat, or of `c`); their files are removed with the next save. Returns the removed works. */
+export function removeFics(site, pred, c = openHandle()) {
+    const st = c?.ready && !c.dead ? c.store : null;
     if (!st) return [];
     const list = st.lists[site] ?? [];
     const gone = list.filter(pred);
     st.lists[site] = list.filter(f => !pred(f));
-    for (const f of gone) queueWorkDelete(cache, f);
+    for (const f of gone) queueWorkDelete(c, f);
     return gone;
 }
 
 /**
- * Removes every file of this chat's data and the pointer in the chat file. Resolves with the number of files that
- * could not be removed (0 = all gone), or null when there was nothing loaded to delete.
+ * Removes every file of the data of the open chat (or of `c`, the chat that was asked about) and the pointer in its
+ * chat file. Resolves with the number of files that could not be removed (0 = all gone), or null when there was
+ * nothing loaded to delete.
  */
-export async function deleteAllData() {
-    const c = cache;
-    if (!getChatStore()) return null;
+export async function deleteAllData(c = openHandle()) {
+    if (!c?.ready || c.dead) return null;
     c.dead = true;   // from here on no save of this data runs (one waiting, or one asked for meanwhile)
     clearTimeout(c.timer);
     c.timer = null;
     while (c.saving) await c.saving;
     if (c.storeId) {
         for (const f of allFics(c.store)) queueWorkDelete(c, f);
-        c.deletes.add(listFileName(c.storeId));
-        await removeQueued(c);
+        c.deletes.set(listFileName(c.storeId), null);
+        await removeQueued(c, true);
     }
     if (chatKey() === c.key && ctx().chatMetadata) {
         delete ctx().chatMetadata[MODULE];
         await ctx().saveMetadata();
     }
-    dropLocalCopy(copyName(c.key));
-    dropLocalCopy(copyName(c.chatId));   // one kept under the older name
+    for (const name of [sessionCopyName(c.key), holdName(c.key), copyName(c.key), copyName(c.chatId)]) await dropLocalCopy(name);
+    if (kept === c) kept = null;
     if (cache === c) {
         cache = newCache(c.key, c.chatId);
         cache.store = emptyStore();
@@ -612,19 +944,31 @@ export function writtenChapters(f) {
 }
 
 // ---- copy on this device (after a failed save) ---------------------------------------------
-const copyName = (key) => COPY_PREFIX + key;
+// While a save fails, this window keeps a copy of the data on this device under a name of its own (this page load).
+// The next load of that chat (after a reload, or after another chat was opened) takes such copies that are newer than
+// the server — or were kept because another tab or device had changed the files — and holds the newest of them under
+// one more name, offered back (되돌리기 / 지우기) until the user picks one: saves made meanwhile don't remove it.
+const copyName = (key) => COPY_PREFIX + key;   // the name 0.6.2 and older used (also with the chat name alone)
+const sessionCopyName = (key) => `${COPY_PREFIX}${key}#${SESSION}`;
+const holdName = (key) => `${COPY_PREFIX}hold:${key}`;
 
 function forage() {
     return SillyTavern?.libs?.localforage ?? null;
 }
 
+/** Keeps a copy of `c`'s data on this device. True when it was kept. */
 async function keepLocalCopy(c) {
     const lf = forage();
-    if (!lf || !c?.store || !c.key) return;
+    if (!lf || !c?.store || !c.key) return false;
     try {
-        await lf.setItem(copyName(c.key), { at: Date.now(), rev: Number(c.store.rev) || 0, storeId: c.storeId ?? '', data: structuredClone(c.store) });
+        await lf.setItem(sessionCopyName(c.key), {
+            at: Date.now(), rev: Number(c.store.rev) || 0, partial: !!c.partial || !!c.inline, conflict: c.conflicts.size > 0,
+            storeId: c.storeId ?? '', session: SESSION, data: structuredClone(c.store),
+        });
+        return true;
     } catch (e) {
         console.warn(`[${MODULE}] keeping a copy on this device failed`, e);
+        return false;
     }
 }
 
@@ -632,27 +976,48 @@ async function dropLocalCopy(name) {
     try { await forage()?.removeItem(name); } catch { /* nothing to drop */ }
 }
 
-/** A copy kept on this device that is newer than what the server has (after a failed save), or null. */
+/** On loading a chat's data: copies kept earlier (other page loads, earlier visits of this chat) are held to be offered. */
+async function holdEarlierCopies(c, st) {
+    const lf = forage();
+    if (!lf || !c.key) return;
+    let names = [copyName(c.key), copyName(c.chatId)];
+    try {
+        const all = typeof lf.keys === 'function' ? await lf.keys() : [];
+        names = names.concat(all.filter(k => typeof k === 'string' && k.startsWith(`${COPY_PREFIX}${c.key}#`)));
+    } catch { /* only the fixed names */ }
+    for (const name of new Set(names)) {
+        let copy = null;
+        try { copy = await lf.getItem(name); } catch { continue; }
+        if (!copy) continue;
+        if (copy.data && typeof copy.data === 'object') {
+            const rev = Number(copy.rev) || 0;
+            const have = Number(st.rev) || 0;
+            if (copy.conflict || rev > have || (rev === have && copy.partial)) {
+                try {
+                    const held = await lf.getItem(holdName(c.key));
+                    if (!held?.data || (Number(held.at) || 0) <= (Number(copy.at) || 0)) await lf.setItem(holdName(c.key), copy);
+                } catch (e) {
+                    console.warn(`[${MODULE}] holding a copy on this device failed`, e);
+                    continue;   // left where it is
+                }
+            }
+        }
+        await dropLocalCopy(name);
+    }
+}
+
+/** A copy kept on this device, to be offered back (see holdEarlierCopies), or null. */
 export async function newerLocalCopy() {
     const lf = forage();
     const key = chatKey();
-    const st = getChatStore();
-    if (!lf || !key || !st) return null;
-    // the second name: copies kept by versions that named them after the chat file alone
-    for (const name of [copyName(key), copyName(cache.chatId)]) {
-        let copy = null;
-        try { copy = await lf.getItem(name); } catch { return null; }
-        if (!copy?.data || typeof copy.data !== 'object') continue;
-        if ((Number(copy.rev) || 0) <= (Number(st.rev) || 0)) {
-            if (!saveFailed()) dropLocalCopy(name);
-            continue;
-        }
-        return { name, key, at: Number(copy.at) || 0, rev: Number(copy.rev) || 0, storeId: String(copy.storeId ?? ''), data: copy.data };
-    }
-    return null;
+    if (!lf || !key || !getChatStore()) return null;
+    let copy = null;
+    try { copy = await lf.getItem(holdName(key)); } catch { return null; }
+    if (!copy?.data || typeof copy.data !== 'object') return null;
+    return { name: holdName(key), key, at: Number(copy.at) || 0, rev: Number(copy.rev) || 0, conflict: !!copy.conflict, storeId: String(copy.storeId ?? ''), data: copy.data };
 }
 
-/** Puts a copy from this device back and saves it. */
+/** Puts a copy from this device back and saves it (over whatever the server has: the user chose it). */
 export async function restoreLocalCopy(copy) {
     const c = cache;
     if (!copy || copy.key !== chatKey() || c.key !== copy.key || !c.ready) return false;
@@ -660,17 +1025,19 @@ export async function restoreLocalCopy(copy) {
     for (const f of allFics(st)) {
         if (f.work) f.work = cleanWork(f.work) ?? undefined;
     }
-    st.rev = copy.rev;
+    st.rev = Math.max(Number(copy.rev) || 0, Number(c.store.rev) || 0);
     // files written by the save that failed are used again instead of being left behind under another name
     if (!c.storeId && copy.storeId) c.storeId = copy.storeId.replace(/[^\w-]/g, '');
     // works the copy does not have: their files go
-    const kept = new Set(allFics(st).map(f => f.id));
-    for (const f of allFics(c.store)) if (!kept.has(f.id)) queueWorkDelete(c, f);
+    const keep = new Set(allFics(st).map(f => f.id));
+    for (const f of allFics(c.store)) if (!keep.has(f.id)) queueWorkDelete(c, f);
     c.store = st;
     c.savedList = '';
-    for (const rec of c.savedWorks.values()) rec.text = null;   // every file of the copy's works is written again
-    const ok = await saveChatStoreNow();
-    if (ok) dropLocalCopy(copy.name);
+    for (const rec of c.savedWorks.values()) rec.stale = true;   // every file of the copy's works is written again
+    c.force = true;
+    let ok;
+    try { ok = await saveChatStoreNow(c); } finally { c.force = false; }
+    if (ok) await dropLocalCopy(copy.name);
     return ok;
 }
 
@@ -691,6 +1058,23 @@ const RATINGS = ['G', 'T', 'M', 'E', 'NR'];
 const WARNINGS = ['none', 'unwarned', 'violence', 'death'];
 const CATEGORIES = ['F/F', 'F/M', 'Gen', 'M/M', 'Multi', 'Other'];
 export const STATUSES = ['complete', 'ongoing', 'abandoned'];
+
+const rawList = (v) => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? v.split(/[,，、]/) : []));
+const cleanTag = (x) => String(x ?? '').replace(/^#+/, '').trim().slice(0, 120);
+
+/**
+ * Tags and their translations, kept index by index: an empty translation stays (the tag is already in the reading
+ * language). Translations that don't line up with the tags (another number of them) are dropped.
+ */
+function tagPairs(tagsIn, trIn) {
+    const raw = rawList(tagsIn);
+    const rawTr = rawList(trIn);
+    const aligned = rawTr.length === raw.length;
+    const pairs = raw.map((t, i) => ({ tag: cleanTag(t), tr: aligned ? cleanTag(rawTr[i]) : '' })).filter(x => x.tag).slice(0, 16);
+    const tags = pairs.map(x => x.tag);
+    const tagsTr = aligned && pairs.some(x => x.tr) ? pairs.map(x => x.tr) : [];
+    return { tags, tagsTr };
+}
 
 const strList = (v, max = 30, len = 200) => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? v.split(/[,，、]/) : []))
     .map(x => String(x ?? '').replace(/^#+/, '').trim().slice(0, len))
@@ -741,8 +1125,7 @@ export function normFic(o, site, mode, lang, trLang) {
     if (kind === 'oneshot') { chapters = 1; total = 1; }
     if (status === 'complete' && kind === 'series') total = Math.max(total, chapters);
     if (total && total < chapters) total = chapters;
-    const tags = strList(o.tags, 16, 120);
-    const tagsTr = strList(o.tags_tr, 16, 120);
+    const { tags, tagsTr } = tagPairs(o.tags, o.tags_tr);
     const f = {
         id: randomId(),
         site,
@@ -762,7 +1145,7 @@ export function normFic(o, site, mode, lang, trLang) {
         relationships: strList(o.relationships, 12, 120),
         characters: strList(o.characters, 16, 80),
         tags,
-        tags_tr: tagsTr.length === tags.length ? tagsTr : [],
+        tags_tr: tagsTr,
         series: String(o.series ?? '').trim().slice(0, 200),
         genre: String(o.genre ?? '').trim().slice(0, 40),
         kind,

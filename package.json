@@ -2,7 +2,7 @@
     "name": "st-fanfic",
     "private": true,
     "type": "module",
-    "description": "SillyTavern extension Fanfic Feed (팬픽 피드). Only used to run the tests: npm test",
+    "description": "SillyTavern extension 깡깡 팬픽션 (Fanfic Feed). Only used to run the tests: npm test",
     "scripts": {
         "test": "node tests/unit.mjs"
     }

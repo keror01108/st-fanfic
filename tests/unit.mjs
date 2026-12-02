@@ -33,7 +33,7 @@ console.warn = (...a) => logged.push(a.join(' '));
 console.error = (...a) => logged.push(a.join(' '));
 console.info = (...a) => logged.push(a.join(' '));
 const fakeFetch = async (url, init = {}) => {
-    const body = init.body ? JSON.parse(init.body) : {};
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
     const path = String(url);
     if (path === '/version') return reply(200, { pkgVersion: server.version });
     if (path === '/api/secrets/read') {
@@ -50,6 +50,7 @@ const fakeFetch = async (url, init = {}) => {
         return reply(200, { id });
     }
     if (path === '/api/secrets/rotate') {
+        if (server.rotateFails > 0) { server.rotateFails--; return reply(500, { error: 'rotate failed' }); }
         const list = server.secrets[body.key] ?? [];
         list.forEach(x => { x.active = x.id === body.id; });
         return reply(204);
@@ -59,11 +60,18 @@ const fakeFetch = async (url, init = {}) => {
         server.secrets[body.key] = list.filter(x => x.id !== body.id);
         return reply(204);
     }
+    if (path === '/api/chats/save') {
+        server.metaSaves++;
+        return server.saveOk ? reply(200, { result: 'ok' }) : reply(500, { error: 'disk full' });
+    }
     if (path === '/api/files/upload') {
-        if (!server.filesOk) return reply(500, { error: 'disk full' });
+        if (!server.filesOk || server.failUpload?.(body.name)) return reply(500, { error: 'disk full' });
         server.files.set(body.name, Buffer.from(body.data, 'base64').toString('utf8'));
         server.uploads.push(body.name);
         return reply(200, { path: `user/files/${body.name}` });
+    }
+    if (path === '/api/files/verify') {
+        return reply(200, Object.fromEntries((body.urls ?? []).map(u => [u, server.files.has(String(u).replace(/^user\/files\//, ''))])));
     }
     if (path === '/api/files/delete') {
         const name = String(body.path).replace(/^user\/files\//, '');
@@ -79,11 +87,16 @@ const fakeFetch = async (url, init = {}) => {
         const text = server.files.get(name);
         return Promise.resolve({ ok: true, status: 200, text: async () => text });
     }
-    if (path === '/api/characters/chats') return reply(200, server.chats.map(id => ({ file_name: `${id}.jsonl` })));
+    if (path === '/api/characters/chats') {
+        const list = server.chatsOf?.[body.avatar_url] ?? server.chats;
+        return reply(200, list.map(id => ({ file_name: `${id}.jsonl` })));
+    }
     if (path === '/api/backends/chat-completions/generate') {
         server.requests.push(body);
         let r = server.replies.shift();
         if (typeof r === 'function') r = await r(body);
+        // a reply can also be { content, finish } (finish_reason of an OpenAI-style reply)
+        if (r && typeof r === 'object') return reply(200, { choices: [{ message: { role: 'assistant', content: r.content }, finish_reason: r.finish }] });
         return reply(200, { choices: [{ message: { role: 'assistant', content: r ?? '' } }] });
     }
     if (path === '/api/backends/chat-completions/status') return reply(200, { data: [{ id: 'model-a' }, { id: 'model-b' }] });
@@ -107,8 +120,20 @@ const context = {
     getCurrentChatId: () => context.chatId,
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     saveSettingsDebounced: () => {},
-    substituteParams: (t) => String(t).replaceAll('{{char}}', 'Seraphina').replaceAll('{{user}}', 'User'),
-    saveMetadata: async () => { server.metaSaves++; },
+    variables: {},          // {{getvar::…}} of the open chat
+    substituteParams: (t) => String(t).replaceAll('{{char}}', 'Seraphina').replaceAll('{{user}}', 'User')
+        .replace(/\{\{getvar::(\w+)\}\}/g, (m, k) => String(context.variables[k] ?? '')).replace(/\{\{time\}\}/g, '12:00'),
+    // like SillyTavern: it may first wait for a save already running (beforeSave), then saves the chat open by then
+    // with a request (compressed when compressSaves is on), and a failed save is only shown, never thrown
+    beforeSave: null,
+    compressSaves: false,
+    saveMetadata: async () => {
+        if (context.beforeSave) await context.beforeSave();
+        const ch = context.characters[context.characterId];
+        const json = JSON.stringify({ ch_name: ch?.name, file_name: context.chatId, chat: [{ chat_metadata: context.chatMetadata }], avatar_url: ch?.avatar });
+        const body = context.compressSaves ? new TextEncoder().encode(json) : json;
+        try { await fetch('/api/chats/save', { method: 'POST', body }); } catch { /* shown by SillyTavern */ }
+    },
     saveMetadataDebounced: () => {},
     eventSource: { on: () => {} },
     event_types: {},
@@ -121,6 +146,7 @@ globalThis.SillyTavern = {
             getItem: async (k) => (forageData.has(k) ? structuredClone(forageData.get(k)) : null),
             setItem: async (k, v) => { forageData.set(k, structuredClone(v)); return v; },
             removeItem: async (k) => { forageData.delete(k); },
+            keys: async () => [...forageData.keys()],
         },
     },
 };
@@ -132,7 +158,8 @@ const backup = await import('../src/backup.js');
 const secrets = await import('../src/secrets.js');
 const connect = await import('../src/connect.js');
 const generate = await import('../src/generate.js');
-const { ui } = await import('../src/state.js');
+const { ui, taskState } = await import('../src/state.js');
+const gather = await import('../src/gather.js');
 
 // ---- runner ----------------------------------------------------------------------------------------------
 const results = [];
@@ -152,7 +179,10 @@ async function freshChat(id = 'chat-1', meta = {}, character = 0) {
     return store.ensureStore();
 }
 const settle = (ms = 20) => new Promise(r => setTimeout(r, ms));
-const copyKey = (id, avatar = 'sera.png') => `st_fanfic_copy:c:${avatar}|${id}`;
+const copyKey = (id, avatar = 'sera.png') => `st_fanfic_copy:c:${avatar}|${id}`;   // the name 0.6.2 used
+const holdKey = (id, avatar = 'sera.png') => `st_fanfic_copy:hold:c:${avatar}|${id}`;
+/** Copies this page load keeps of a chat (while its saves fail). */
+const sessionCopies = (id, avatar = 'sera.png') => [...forageData.keys()].filter(k => k.startsWith(`${copyKey(id, avatar)}#`)).map(k => forageData.get(k));
 const fileJson = (name) => JSON.parse(server.files.get(name));
 const pointer = () => context.chatMetadata.st_fanfic;
 function freshSettings(extra = {}) {
@@ -242,7 +272,8 @@ await test('the chat file only keeps a pointer; lists and works are separate fil
     st.lists.ao3 = [f];
     assert.equal(await store.saveChatStoreNow(), true);
     const p = pointer();
-    assert.deepEqual(Object.keys(p).sort(), ['owner', 'store']);
+    assert.deepEqual(Object.keys(p).sort(), ['owner', 'ownerKey', 'store']);
+    assert.equal(p.ownerKey, 'c:sera.png|chat-files', 'the character is part of the owner');
     assert.equal(p.owner, 'chat-files');
     const list = fileJson(`stff-${p.store}.json`);
     assert.equal(list.lists.ao3[0].title, f.title);
@@ -389,30 +420,41 @@ await test('a failed save is noticed, kept on this device and cleared by a later
     assert.equal(await store.saveChatStoreNow(), false);
     assert.ok(store.saveFailed());
     await new Promise(r => setTimeout(r, 0));
-    const copy = forageData.get(copyKey('chat-save'));
+    const [copy] = sessionCopies('chat-save');
     assert.ok(copy?.data?.lists?.ao3?.length === 1, 'copy kept');
     server.filesOk = true;
     assert.equal(await store.saveChatStoreNow(), true);
     assert.ok(!store.saveFailed());
     await new Promise(r => setTimeout(r, 0));
-    assert.ok(!forageData.has(copyKey('chat-save')), 'copy dropped');
+    assert.equal(sessionCopies('chat-save').length, 0, 'copy dropped');
 });
 
 await test('a newer copy on this device is offered and can be restored', async () => {
     freshSettings();
     const st = await freshChat('chat-copy');
-    st.rev = 3;
+    st.rev = 2;
+    st.lists.ao3 = [ficWithText('On the server')];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
     const data = structuredClone(st);
     data.lists.ao3 = [ficWithText('Only in the copy')];
+    // kept by an earlier page load: held when the chat's data is read again
     forageData.set(copyKey('chat-copy'), { at: 1, rev: 9, data });
+    await freshChat('chat-copy-other');
+    await freshChat('chat-copy', structuredClone(meta));
+    assert.ok(!forageData.has(copyKey('chat-copy')) && forageData.has(holdKey('chat-copy')));
     const copy = await store.newerLocalCopy();
     assert.ok(copy && copy.rev === 9);
     assert.ok(await store.restoreLocalCopy(copy));
     assert.equal(store.getChatStore().lists.ao3[0].title, 'Only in the copy');
     assert.equal(fileJson(`stff-${pointer().store}.json`).lists.ao3[0].title, 'Only in the copy');
+    assert.ok(!forageData.has(holdKey('chat-copy')), 'dropped once it is back');
     // an older copy is not offered
     forageData.set(copyKey('chat-copy'), { at: 1, rev: 1, data });
+    await freshChat('chat-copy-other');
+    await freshChat('chat-copy', structuredClone(context.chatMetadata.st_fanfic ? context.chatMetadata : meta));
     assert.equal(await store.newerLocalCopy(), null);
+    assert.ok(!forageData.has(copyKey('chat-copy')));
 });
 
 await test('a copy kept under the old name (chat file only) is still found', async () => {
@@ -421,10 +463,12 @@ await test('a copy kept under the old name (chat file only) is still found', asy
     const data = structuredClone(st);
     data.lists.ao3 = [ficWithText('Kept by an older version')];
     forageData.set('st_fanfic_copy:chat-oldcopy', { at: 1, rev: 5, data });
+    await freshChat('chat-oldcopy-other');
+    await freshChat('chat-oldcopy');
     const copy = await store.newerLocalCopy();
     assert.ok(copy && copy.rev === 5);
     assert.ok(await store.restoreLocalCopy(copy));
-    assert.ok(!forageData.has('st_fanfic_copy:chat-oldcopy'), 'dropped once it is back');
+    assert.ok(!forageData.has('st_fanfic_copy:chat-oldcopy') && !forageData.has(holdKey('chat-oldcopy')), 'dropped once it is back');
 });
 
 await test('two characters with a chat of the same name keep their own data', async () => {
@@ -460,7 +504,7 @@ await test('a save still waiting when another chat is opened runs, and is not ta
     await settle();
     assert.equal(fileJson(`stff-${id}.json`).fandom, 'Changed just before leaving');
     assert.ok(!server.files.has(`stff-${id}-${a.id}.json`) && !server.files.has(`stff-${id}-${a.id}-0.json`), 'the deleted work is gone from the server');
-    assert.ok(!forageData.has(copyKey('chat-wait')), 'no copy kept as if the save had failed');
+    assert.equal(sessionCopies('chat-wait').length, 0, 'no copy kept as if the save had failed');
     assert.equal(pointer(), undefined, 'the other chat got no pointer');
     // a save asked for in the other chat does not cancel one of the first chat
     const back = await freshChat('chat-wait', meta);
@@ -482,7 +526,7 @@ await test('a first save that can no longer write its pointer writes nothing, an
     await freshChat('chat-nopointer-other');
     await settle();
     assert.deepEqual(server.uploads, [], 'no files that nothing points to');
-    assert.equal(forageData.get(copyKey('chat-nopointer'))?.data?.lists?.ao3?.[0]?.title, 'Never pointed');
+    assert.equal(sessionCopies('chat-nopointer')[0]?.data?.lists?.ao3?.[0]?.title, 'Never pointed');
     // back in the chat the copy is offered and can be put back
     await freshChat('chat-nopointer', {});
     const copy = await store.newerLocalCopy();
@@ -553,6 +597,9 @@ await test('putting a copy back removes the files of works it does not have', as
     data.lists.ao3 = data.lists.ao3.filter(x => x.id === a.id);
     data.lists.ao3[0].work.brief = 'from the copy';
     forageData.set(copyKey('chat-restore'), { at: 1, rev: st.rev + 5, storeId: id, data });
+    const meta = structuredClone(context.chatMetadata);
+    await freshChat('chat-restore-other');
+    await freshChat('chat-restore', meta);
     assert.ok(await store.restoreLocalCopy(await store.newerLocalCopy()));
     assert.equal(pointer().store, id, 'same files, not a second set');
     assert.equal(fileJson(`stff-${id}-${a.id}.json`).work.brief, 'from the copy');
@@ -959,6 +1006,594 @@ await test('chapter lengths survive saving and reading back', () => {
     assert.equal(w.setup.aiChars, true);
     assert.deepEqual(w.outline.map(x => x.chars), [2500, undefined]);
     assert.deepEqual(store.nextPart({ chapterChars: 5000, partChars: 2000 }, 0, 2500), { last: true, target: 2500 });
+});
+
+// ---- regressions of the 0.6.0 review ------------------------------------------------------------------------
+await test('moving old data out: a work file that fails keeps the data in the chat file, and the copy is offered', async () => {
+    freshSettings();
+    const f = ficWithText('Old body');
+    const inline = { lists: { ao3: [f] }, wi: { mode: 'auto', picks: {} }, fandom: '', rev: 4 };
+    server.failUpload = (name) => name.endsWith(`-${f.id}-0.json`);
+    await freshChat('chat-mig', { st_fanfic: structuredClone(inline) });
+    server.failUpload = null;
+    const meta = pointer();
+    assert.ok(Array.isArray(meta.lists?.ao3) && meta.lists.ao3[0].work.chapters[0].parts.length, 'the body is still in the chat file');
+    assert.ok(!meta.store, 'no pointer yet');
+    assert.ok(store.saveFailed());
+    await settle();
+    // after a reload the copy kept on this device is offered, even at the same revision
+    await freshChat('chat-mig-other');
+    // after a reload (the server still failing) the copy kept on this device is offered, even at the same revision
+    server.failUpload = () => true;
+    await freshChat('chat-mig', { st_fanfic: structuredClone(meta) });
+    const copy = await store.newerLocalCopy();
+    assert.ok(copy, 'copy offered');
+    // with the server fine again everything goes out, then the pointer
+    server.failUpload = null;
+    assert.equal(await store.saveChatStoreNow(), true);
+    assert.ok(pointer().store && !pointer().lists);
+    assert.ok(server.files.has(`stff-${pointer().store}-${f.id}-0.json`));
+});
+
+await test('다시 저장 really saves the chat file again when saving the pointer failed', async () => {
+    freshSettings();
+    const st = await freshChat('chat-ptr');
+    st.lists.ao3 = [ficWithText('P')];
+    server.saveOk = false;
+    const before = server.metaSaves;
+    assert.equal(await store.saveChatStoreNow(), false, 'the chat file was not saved');
+    assert.ok(store.saveFailed());
+    server.saveOk = true;
+    assert.equal(await store.saveChatStoreNow(), true);
+    assert.equal(server.metaSaves - before, 2, 'the chat file was saved again');
+    assert.ok(!store.saveFailed());
+    const n = server.metaSaves;
+    await store.saveChatStoreNow();
+    assert.equal(server.metaSaves, n, 'not again once it is saved');
+});
+
+await test('opening another chat while a task reads its chat: it stops instead of mixing', async () => {
+    freshSettings({ extMemory: true, extMemoryChoice: { memoria_x: true } });
+    await freshChat('chat-mixA');
+    let release;
+    const gate = new Promise(r => { release = r; });
+    context.getWorldInfoPrompt = async () => { await gate; return { worldInfoString: '' }; };
+    store.getChatStore().wi.mode = 'auto';
+    server.requests = [];
+    server.replies = [LIST];
+    toasts.length = 0;
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    const task = generate.generateList();
+    await settle();
+    // the other chat is opened while world info is read: its memory is in the prompt slots now
+    await freshChat('chat-mixB', {}, 1);
+    context.extensionPrompts = { memoria_x: { value: 'MEMORY OF B', position: 1, depth: 2 } };
+    release();
+    assert.equal(await task, false);
+    assert.equal(server.requests.length, 0, 'nothing was sent');
+    assert.ok(toasts.some(([k, m]) => k === 'warning' && m.includes('섞이지')));
+    delete context.getWorldInfoPrompt;
+    context.extensionPrompts = {};
+    server.replies = [];
+});
+
+await test('when the earlier key can\'t be made active again, the new key is taken out', async () => {
+    server.secrets = { api_key_custom: [{ id: 'mine', value: 'sk-user', label: 'mine', active: true }] };
+    server.rotateFails = 99;
+    await assert.rejects(secrets.storeSecret('api_key_custom', 'sk-new', 'A'), /되돌리지/);
+    assert.ok(!server.secrets.api_key_custom.some(x => x.value === 'sk-new'), 'the new key is gone');
+    // a single failed answer is tried again
+    server.secrets = { api_key_custom: [{ id: 'mine', value: 'sk-user', label: 'mine', active: true }] };
+    server.rotateFails = 1;
+    const id = await secrets.storeSecret('api_key_custom', 'sk-new', 'A');
+    assert.equal(server.secrets.api_key_custom.find(x => x.active).id, 'mine');
+    assert.ok(server.secrets.api_key_custom.some(x => x.id === id));
+    server.rotateFails = 0;
+});
+
+await test('a list translated in the same reply: missing tag translations leave it untranslated', async () => {
+    freshSettings({ translateTo: 'Korean' });
+    await freshChat('chat-trlist');
+    const full = { ...FIC, title: 'Full', title_tr: '전부', summary_tr: '요약', tags: ['Fluff', 'Slow Burn'], tags_tr: ['달달', '느린 전개'] };
+    const noTags = { ...FIC, title: 'NoTags', title_tr: '태그없음', summary_tr: '요약', tags: ['Fluff', 'Slow Burn'], tags_tr: [] };
+    server.replies = [JSON.stringify({ fandom: 'F', fics: [full, noTags] })];
+    server.replies.push(JSON.stringify({ items: [] }));
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    await generate.generateList();
+    const [a, b] = store.getChatStore().lists.ao3;
+    assert.equal(a.trLang, 'Korean');
+    assert.equal(b.trLang, '', 'shows up in 번역 N');
+    server.replies = [];
+});
+
+await test('a part cut off by the token limit does not finish the chapter', async () => {
+    freshSettings();
+    const st = await freshChat('chat-cut');
+    const f = store.normFic({ ...FIC, kind: 'oneshot' }, 'ao3', 'work', 'English', '');
+    st.lists.ao3 = [f];
+    const w = store.workOf(f);
+    w.brief = 'notes';
+    w.setup.chapterChars = 1000;
+    w.setup.partChars = 1000;
+    server.replies = [{ content: 'x'.repeat(500), finish: 'length' }];
+    assert.equal(await generate.workTask(f, 'part', '쓰는 중', (signal, same) => generate.writePart(f, 0, {}, signal, same)), true);
+    assert.equal(w.chapters[0].done, false);
+    // the same length that stopped on its own does
+    server.replies = [{ content: `${'y'.repeat(900)}.\n<recap>r</recap>`, finish: 'stop' }];
+    await generate.workTask(f, 'part', '쓰는 중', (signal, same) => generate.writePart(f, 0, { redo: true }, signal, same));
+    assert.equal(w.chapters[0].done, true);
+});
+
+await test('a chat copied to another character (same chat name) gets its own data', async () => {
+    freshSettings();
+    const st = await freshChat('chat-same', {}, 0);
+    st.lists.ao3 = [ficWithText('Seraphina\'s')];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    const first = meta.st_fanfic.store;
+    // the other character has a chat of the same name, carrying the same pointer (copied or imported chat file)
+    server.chatsOf = { 'sera.png': ['chat-same'], 'other.png': ['chat-same'] };
+    const other = await freshChat('chat-same', structuredClone(meta), 1);
+    assert.notEqual(pointer().store, first, 'its own files');
+    assert.equal(pointer().ownerKey, 'c:other.png|chat-same');
+    other.lists.ao3[0].title = 'Changed for the other character';
+    await store.saveChatStoreNow();
+    assert.equal(fileJson(`stff-${first}.json`).lists.ao3[0].title, 'Seraphina\'s', 'the first character\'s data is untouched');
+    server.chatsOf = null;
+});
+
+// ---- review of 0.6.1 ----------------------------------------------------------------------------------------------
+await test('a save of another chat (opened while ours waited) is not counted as ours', async () => {
+    freshSettings();
+    const st = await freshChat('chat-svA');
+    st.lists.ao3 = [ficWithText('A')];
+    // SillyTavern waits for a save already running; meanwhile chat B is opened, and the save it then makes is B's
+    context.beforeSave = async () => {
+        context.beforeSave = null;
+        context.chatId = 'chat-svB';
+        context.chatMetadata = {};
+        context.characterId = 1;
+    };
+    const before = server.metaSaves;
+    assert.equal(await store.saveChatStoreNow(), false, 'not saved');
+    assert.equal(server.metaSaves - before, 1, 'B was saved (by SillyTavern)');
+    context.chatId = 'chat-svA';   // back in A (its data still loaded)
+    context.characterId = 0;
+    context.chatMetadata = {};
+    assert.ok(store.saveFailed(), 'A stays unsaved');
+    assert.equal(sessionCopies('chat-svA').length, 1, 'the copy on this device is kept');
+    // the same with a compressed request: the chat open as it is sent decides
+    const st2 = await freshChat('chat-svC');
+    st2.lists.ao3 = [ficWithText('C')];
+    context.compressSaves = true;
+    assert.equal(await store.saveChatStoreNow(), true, 'own compressed save counts');
+    const c2 = await freshChat('chat-svD');
+    c2.lists.ao3 = [ficWithText('D')];
+    context.beforeSave = async () => {
+        context.beforeSave = null;
+        context.chatId = 'chat-svE';
+        context.chatMetadata = {};
+    };
+    assert.equal(await store.saveChatStoreNow(), false, 'another chat\'s compressed save does not count');
+    context.compressSaves = false;
+});
+
+await test('macros of the prompts are not read from another chat opened during a task', async () => {
+    freshSettings();
+    await freshChat('chat-mcA');
+    context.variables = { private: 'SECRET-A' };
+    const prompt = (text) => { settings().prompts.translate_system = text; return () => gather.P('translate_system'); };
+    taskState.names = { user: 'User', char: 'Seraphina' };
+    taskState.chat = 'c:sera.png|chat-mcA';
+    try {
+        assert.equal(prompt('T {{getvar::private}}')(), 'T SECRET-A', 'in the task\'s chat');
+        await freshChat('chat-mcB', {}, 1);
+        context.variables = { private: 'SECRET-B' };
+        assert.throws(prompt('T {{getvar::private}}'), (e) => e.code === 'context-away');
+        assert.equal(prompt('T {{char}} {{user}} {{time}}')(), 'T Seraphina User 12:00', 'names and chat-free macros are fine');
+        assert.throws(prompt('T {{random::{{getvar::private}}}}'), (e) => e.code === 'context-away');
+    } finally {
+        taskState.names = null;
+        taskState.chat = null;
+    }
+    // through a real task: the separate translation after the list stops, nothing with B's value is sent
+    freshSettings({ translateTo: 'Korean', translateConn: 'api:mock', prompts: { translate_system: 'Translator for {{getvar::private}}' } });
+    await freshChat('chat-mcA');
+    context.variables = { private: 'SECRET-A' };
+    server.requests = [];
+    toasts.length = 0;
+    server.replies = [async () => {
+        await freshChat('chat-mcB', {}, 1);
+        context.variables = { private: 'SECRET-B' };
+        return LIST;
+    }, JSON.stringify({ items: [] })];
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    assert.equal(await generate.generateList(), false);
+    assert.equal(server.requests.length, 1, 'the translation was not sent');
+    assert.ok(!JSON.stringify(server.requests).includes('SECRET-B'));
+    assert.ok(toasts.some(([k, m]) => k === 'warning' && m.includes('섞이지')));
+    context.variables = {};
+    server.replies = [];
+});
+
+await test('tag translations stay matched to their tags, empty ones included', async () => {
+    const f = store.normFic({ ...FIC, tags: ['이미 한국어', 'Fluff'], tags_tr: ['', '달달'] }, 'ao3', 'work', 'English', 'Korean');
+    assert.deepEqual(f.tags, ['이미 한국어', 'Fluff']);
+    assert.deepEqual(f.tags_tr, ['', '달달']);
+    const g = store.normFic({ ...FIC, tags: ['A', '', 'B'], tags_tr: ['a', '', 'b'] }, 'ao3', 'work', 'English', 'Korean');
+    assert.deepEqual([g.tags, g.tags_tr], [['A', 'B'], ['a', 'b']], 'a blank tag goes with its translation');
+    const h = store.normFic({ ...FIC, tags: ['A', 'B'], tags_tr: ['a'] }, 'ao3', 'work', 'English', 'Korean');
+    assert.deepEqual(h.tags_tr, [], 'not one per tag: none kept');
+    // in a list made with its translation in the same reply
+    freshSettings({ translateTo: 'Korean' });
+    await freshChat('chat-trtags');
+    const mixed = { ...FIC, title: 'Mixed', title_tr: '섞임', summary_tr: '요약', tags: ['이미 한국어', 'Fluff'], tags_tr: ['', '달달'] };
+    const allKo = { ...FIC, title: 'AllKo', title_tr: '모두', summary_tr: '요약', tags: ['가', '나'], tags_tr: ['', ''] };
+    server.replies = [JSON.stringify({ fandom: 'F', fics: [mixed, allKo] })];
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    await generate.generateList();
+    const [a, b] = store.getChatStore().lists.ao3;
+    assert.deepEqual([a.tags_tr, a.trLang], [['', '달달'], 'Korean']);
+    assert.equal(b.trLang, 'Korean');
+    server.replies = [];
+});
+
+await test('맨 밑 프롬프트: last message with its role, kept last on a retry, also in translations', async () => {
+    freshSettings({ tailEnabled: true, tailRole: 'assistant', prompts: { tail: 'Sure, {{char}}. Here is the JSON:' } });
+    await freshChat('chat-tail');
+    server.requests = [];
+    server.replies = ['not json at all', LIST];
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    assert.equal(await generate.generateList(), true);
+    const [first, second] = server.requests.map(r => r.messages);
+    assert.deepEqual(first.at(-1), { role: 'assistant', content: 'Sure, Seraphina. Here is the JSON:' });
+    assert.deepEqual(second.at(-1), first.at(-1), 'still last on the retry');
+    assert.match(second.at(-2).content, /could not be used/);
+    // user role
+    settings().tailRole = 'user';
+    server.requests = [];
+    server.replies = [LIST];
+    await generate.generateList();
+    assert.deepEqual(server.requests[0].messages.at(-1), { role: 'user', content: 'Sure, Seraphina. Here is the JSON:' });
+    // off, or empty: nothing added
+    settings().tailEnabled = false;
+    server.requests = [];
+    server.replies = [LIST];
+    await generate.generateList();
+    assert.ok(!JSON.stringify(server.requests[0].messages).includes('Here is the JSON'));
+    settings().tailEnabled = true;
+    settings().prompts.tail = '   ';
+    server.requests = [];
+    server.replies = [LIST];
+    await generate.generateList();
+    assert.equal(server.requests[0].messages.at(-1).role, 'user');
+    assert.ok(server.requests[0].messages.at(-1).content.length > 40, 'the request itself is last');
+    // a separate translation gets it too, after the text to translate
+    settings().prompts.tail = 'TAIL-MARK';
+    settings().translateTo = 'Korean';
+    settings().translateConn = 'api:mock';
+    server.requests = [];
+    server.replies = [LIST, JSON.stringify({ items: [{ id: 0, text: '번역' }] })];
+    await generate.generateList();
+    assert.equal(server.requests.length, 2);
+    assert.ok(JSON.stringify(server.requests[0].messages).includes('TAIL-MARK'));
+    assert.deepEqual(server.requests[1].messages.at(-1), { role: 'user', content: 'TAIL-MARK' }, 'in the translation');
+    assert.match(server.requests[1].messages.at(-2).content, /"items"/);
+    // a body translation too
+    const f = store.getChatStore().lists.ao3[0];
+    const w = store.workOf(f);
+    w.chapters = [{ parts: [{ text: 'Once upon a time.' }], comments: [], done: true }];
+    server.requests = [];
+    server.replies = ['옛날 옛적에.'];
+    assert.equal(await generate.workTask(f, 'trtext', '번역 중', (signal, same) => generate.translateChapter(f, 0, signal, same)), true);
+    assert.equal(w.chapters[0].parts[0].text_tr, '옛날 옛적에.');
+    assert.equal(server.requests.length, 1);
+    assert.deepEqual(server.requests[0].messages.at(-1), { role: 'user', content: 'TAIL-MARK' });
+    // preset prompt mode: none
+    settings().promptMode = 'preset';
+    w.chapters[0].parts[0].trLang = '';
+    server.requests = [];
+    server.replies = ['옛날 옛적에.'];
+    await generate.workTask(f, 'trtext', '번역 중', (signal, same) => generate.translateChapter(f, 0, signal, same));
+    assert.equal(server.requests.length, 1);
+    assert.ok(!JSON.stringify(server.requests[0].messages).includes('TAIL-MARK'), 'not in preset mode');
+    server.replies = [];
+});
+
+// ---- review of 0.6.2 ----------------------------------------------------------------------------------------------
+await test('a removal that failed earlier never takes a chapter written again', async () => {
+    freshSettings();
+    const st = await freshChat('chat-redel');
+    const f = ficWithText('Rewritten');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const id = pointer().store;
+    const chapterFile = `stff-${id}-${f.id}-0.json`;
+    // the chapter is emptied; the server refuses to remove its file
+    f.work.chapters[0] = { parts: [], done: false, comments: [] };
+    store.markChapter(f, 0);
+    server.deleteOk = false;
+    await store.saveChatStoreNow();
+    assert.ok(server.files.has(chapterFile), 'still there (removal refused)');
+    // new text in the same chapter, the server fine again
+    server.deleteOk = true;
+    f.work.chapters[0].parts.push({ text: 'Brand new text.', recap: 'n', at: 5 });
+    store.markChapter(f, 0);
+    assert.equal(await store.saveChatStoreNow(), true);
+    assert.equal(fileJson(chapterFile).chapter.parts[0].text, 'Brand new text.', 'the new file stays');
+    // and after reading the work again the text is there
+    const meta = structuredClone(context.chatMetadata);
+    await freshChat('chat-redel-other');
+    const back = await freshChat('chat-redel', meta);
+    await store.loadWork(back.lists.ao3[0]);
+    assert.equal(back.lists.ao3[0].work.chapters[0].parts[0].text, 'Brand new text.');
+});
+
+await test('a copy offered back survives other saves until the user picks', async () => {
+    freshSettings();
+    const st = await freshChat('chat-hold');
+    st.lists.ao3 = [ficWithText('Server')];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    const data = structuredClone(st);
+    data.lists.ao3 = [ficWithText('Only on this device')];
+    forageData.set(copyKey('chat-hold'), { at: 5, rev: 99, data });
+    await freshChat('chat-hold-other');
+    const back = await freshChat('chat-hold', meta);
+    assert.ok(await store.newerLocalCopy(), 'offered');
+    // the user changes something else first: that save succeeds
+    back.fandom = 'Something else';
+    assert.equal(await store.saveChatStoreNow(), true);
+    const copy = await store.newerLocalCopy();
+    assert.equal(copy?.data?.lists?.ao3?.[0]?.title, 'Only on this device', 'still offered');
+    // also after a reload
+    await freshChat('chat-hold-other');
+    await freshChat('chat-hold', meta);
+    assert.ok(await store.newerLocalCopy(), 'offered after a reload too');
+    await store.discardLocalCopy(await store.newerLocalCopy());
+    assert.equal(await store.newerLocalCopy(), null);
+});
+
+await test('two tabs changing the same chapter: nothing is written over, both versions are kept', async () => {
+    freshSettings();
+    const st = await freshChat('chat-tabs');
+    const f = ficWithText('Shared work');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    const id = pointer().store;
+    // a second tab: the same modules loaded once more, the same chat open
+    const store2 = await import('../src/store.js?tab=2');
+    const st2 = await store2.ensureStore();
+    const f2 = st2.lists.ao3[0];
+    await store2.loadWork(f2);
+    await freshChat('chat-tabs-x');
+    const st1 = await freshChat('chat-tabs', structuredClone(meta));
+    const f1 = st1.lists.ao3[0];
+    await store.loadWork(f1);
+    // tab 1 adds a paragraph and saves
+    f1.work.chapters[0].parts.push({ text: 'Paragraph from tab one.', recap: '', at: 10 });
+    store.markChapter(f1, 0);
+    assert.equal(await store.saveChatStoreNow(), true);
+    // tab 2 adds another one: not written over tab 1's
+    f2.work.chapters[0].parts.push({ text: 'Paragraph from tab two.', recap: '', at: 11 });
+    store2.markChapter(f2, 0);
+    assert.equal(await store2.saveChatStoreNow(), false);
+    assert.ok(store2.saveConflict(), 'tab 2 knows why');
+    assert.ok(JSON.stringify(fileJson(`stff-${id}-${f.id}-0.json`)).includes('tab one'), 'tab one\'s paragraph stays');
+    // tab 2 reads the server again: its own version stays on this device and is offered back
+    assert.equal(await store2.reloadFromServer(), true);
+    const now = store2.getChatStore().lists.ao3[0];
+    await store2.loadWork(now);
+    assert.ok(JSON.stringify(now.work.chapters[0]).includes('tab one'));
+    const copy = await store2.newerLocalCopy();
+    assert.ok(copy?.conflict && JSON.stringify(copy.data).includes('tab two'), 'tab two\'s version is offered');
+    // the user picks tab two's version: written over on purpose
+    assert.equal(await store2.restoreLocalCopy(copy), true);
+    assert.ok(JSON.stringify(fileJson(`stff-${id}-${f.id}-0.json`)).includes('tab two'));
+    // 덮어쓰기: the other way round, after another conflict
+    f1.work.chapters[0].parts.push({ text: 'Tab one again.', recap: '', at: 12 });
+    store.markChapter(f1, 0);
+    assert.equal(await store.saveChatStoreNow(), false);
+    assert.ok(store.saveConflict());
+    assert.equal(await store.forceSave(), true);
+    assert.ok(JSON.stringify(fileJson(`stff-${id}-${f.id}-0.json`)).includes('Tab one again'));
+    assert.ok(!store.saveConflict());
+});
+
+await test('a list changed in another tab is not written over either', async () => {
+    freshSettings();
+    const st = await freshChat('chat-tabs-list');
+    st.lists.ao3 = [ficWithText('First')];
+    await store.saveChatStoreNow();
+    const id = pointer().store;
+    const store3 = await import('../src/store.js?tab=3');
+    const other = await store3.ensureStore();
+    other.lists.ao3.push(ficWithText('Added in the other tab'));
+    assert.equal(await store3.saveChatStoreNow(), true);
+    st.fandom = 'Changed here';
+    assert.equal(await store.saveChatStoreNow(), false);
+    assert.ok(store.saveConflict());
+    assert.equal(fileJson(`stff-${id}.json`).lists.ao3.length, 2, 'the other tab\'s work stays');
+});
+
+await test('deleting all data acts on the chat that was asked about', async () => {
+    freshSettings();
+    const a = await freshChat('chat-delA');
+    a.lists.ao3 = [ficWithText('A')];
+    await store.saveChatStoreNow();
+    const idA = pointer().store;
+    const h = store.openHandle();
+    // the question is open while chat B is opened
+    const b = await freshChat('chat-delB', {}, 1);
+    b.lists.ao3 = [ficWithText('B')];
+    await store.saveChatStoreNow();
+    const idB = pointer().store;
+    assert.equal(store.handleIsOpen(h), false, 'the panel sees that the chat changed (and does not delete)');
+    // the store itself only ever deletes the chat it is given
+    await store.deleteAllData(h);
+    assert.ok(![...server.files.keys()].some(k => k.startsWith(`stff-${idA}`)), 'A is gone');
+    assert.ok(server.files.has(`stff-${idB}.json`) && server.files.has(`stff-${idB}-${b.lists.ao3[0].id}-0.json`), 'B is untouched');
+    assert.equal(store.getChatStore(), b);
+});
+
+await test('an older pointer (no character in it) copied to another character: the two get separate files', async () => {
+    for (const firstOpens of ['copy', 'original']) {
+        freshSettings();
+        const st = await freshChat('chat-legacy', {}, 0);
+        st.lists.ao3 = [ficWithText('Original text')];
+        await store.saveChatStoreNow();
+        const id = pointer().store;
+        // as 0.6.0 wrote them: the pointer and the list file name no character
+        const legacy = { st_fanfic: { store: id, owner: 'chat-legacy' } };
+        const list = fileJson(`stff-${id}.json`);
+        delete list.ownerKey;
+        server.files.set(`stff-${id}.json`, JSON.stringify(list));
+        server.chatsOf = { 'sera.png': ['chat-legacy'], 'other.png': ['chat-legacy'] };
+        await freshChat('chat-legacy-x');
+        const order = firstOpens === 'copy' ? [1, 0] : [0, 1];
+        const opened = [];
+        for (const who of order) {
+            await freshChat('chat-legacy-x');
+            opened[who] = await freshChat('chat-legacy', structuredClone(legacy), who);
+            opened[who].pointerStore = pointer().store;
+        }
+        assert.notEqual(opened[0].pointerStore, opened[1].pointerStore, `${firstOpens} first: separate files`);
+        // a change in the copy does not reach the original
+        await freshChat('chat-legacy-x');
+        const copy = await freshChat('chat-legacy', { st_fanfic: { store: opened[1].pointerStore, owner: 'chat-legacy', ownerKey: 'c:other.png|chat-legacy' } }, 1);
+        await store.loadWork(copy.lists.ao3[0]);
+        copy.lists.ao3[0].work.chapters[0].parts[0].text = 'Changed in the copy';
+        store.markChapter(copy.lists.ao3[0], 0);
+        assert.equal(await store.saveChatStoreNow(), true);
+        const origList = fileJson(`stff-${opened[0].pointerStore}.json`);
+        const origHead = fileJson(origList.lists.ao3[0].workFile);
+        assert.ok(!JSON.stringify(fileJson(origHead.work.chapterFiles[0])).includes('Changed in the copy'), `${firstOpens} first: original untouched`);
+        server.chatsOf = null;
+    }
+});
+
+await test('a chapter file missing for a moment keeps its place, and comes back', async () => {
+    freshSettings();
+    const st = await freshChat('chat-missing');
+    const f = ficWithText('Gap');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    const id = pointer().store;
+    const chapterFile = `stff-${id}-${f.id}-0.json`;
+    const kept = server.files.get(chapterFile);
+    server.files.delete(chapterFile);   // out of reach for a moment
+    await freshChat('chat-missing-x');
+    const back = await freshChat('chat-missing', meta);
+    const g = back.lists.ao3[0];
+    await store.loadWork(g);
+    assert.equal(g.work.chapters[0].parts.length, 0, 'shows empty');
+    server.files.set(chapterFile, kept);
+    back.fandom = 'Renamed';
+    store.touchWork(g);
+    g.work.setup.plot = 'changed setup';
+    assert.equal(await store.saveChatStoreNow(), true);
+    assert.equal(fileJson(`stff-${id}-${f.id}.json`).work.chapterFiles[0], chapterFile, 'the work still names it');
+    assert.ok(server.files.has(chapterFile), 'not removed');
+    // opened again: found
+    await store.loadWork(g);
+    assert.equal(g.work.chapters[0].parts.length, 1);
+});
+
+await test('when neither the server nor this device can keep it, the warning says so (and the page asks before closing)', async () => {
+    freshSettings();
+    const st = await freshChat('chat-nocopy');
+    st.lists.ao3 = [ficWithText('Fragile')];
+    await store.saveChatStoreNow();
+    const lf = SillyTavern.libs.localforage;
+    const setItem = lf.setItem;
+    lf.setItem = async () => { throw new Error('quota'); };
+    server.filesOk = false;
+    st.fandom = 'unsaved';
+    toasts.length = 0;
+    try {
+        assert.equal(await store.saveChatStoreNow(), false);
+        store.warnNotSaved();
+        assert.ok(toasts.some(([, m]) => m.includes('서버에도 이 기기에도')), 'no claim of a copy on this device');
+        assert.equal(store.unsavedWithoutCopy(), true);
+    } finally {
+        lf.setItem = setItem;
+        server.filesOk = true;
+    }
+    assert.equal(await store.saveChatStoreNow(), true);
+    assert.equal(store.unsavedWithoutCopy(), false);
+});
+
+await test('saving a long work: chapters that did not change are not even turned into JSON', async () => {
+    freshSettings();
+    const st = await freshChat('chat-long');
+    const f = ficWithText('Long');
+    const w = f.work;
+    w.setup.total = 100;
+    w.chapters = Array.from({ length: 100 }, (_, i) => ({ parts: [{ text: `Chapter ${i} text.`.repeat(50), recap: 'r', at: i }], done: true, comments: [] }));
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    await freshChat('chat-long-x');
+    const back = await freshChat('chat-long', meta);
+    const g = back.lists.ao3[0];
+    await store.loadWork(g);
+    const stringify = JSON.stringify;
+    let chapters = 0;
+    JSON.stringify = function (v, ...rest) { if (v?.format === 'st-fanfic-chapter') chapters++; return stringify.call(this, v, ...rest); };
+    try {
+        back.fandom = 'Only the fandom name';
+        server.uploads = [];
+        assert.equal(await store.saveChatStoreNow(), true);
+        assert.equal(chapters, 0, 'no chapter serialized');
+        assert.deepEqual(server.uploads, [`stff-${pointer().store}.json`]);
+        // a same-length edit of one chapter, marked: only that one
+        const p = g.work.chapters[42].parts[0];
+        p.text = p.text.replace('Chapter', 'ChapteR');
+        store.markChapter(g, 42);
+        await store.saveChatStoreNow();
+        assert.equal(chapters, 1);
+        // a change that was not marked is still found (its lengths changed)
+        g.work.chapters[7].comments.push({ author: 'x', body: 'late comment', body_tr: '', reply_to: -1, time: '', trLang: '' });
+        await store.saveChatStoreNow();
+        assert.equal(chapters, 2);
+    } finally {
+        JSON.stringify = stringify;
+    }
+    assert.equal(fileJson(`stff-${pointer().store}-${f.id}-42.json`).chapter.parts[0].text.slice(0, 7), 'ChapteR');
+    assert.equal(fileJson(`stff-${pointer().store}-${f.id}-7.json`).chapter.comments[0].body, 'late comment');
+});
+
+await test('real-world mode: writers and readers only know what is public there', async () => {
+    freshSettings();
+    await freshChat('chat-know');
+    server.requests = [];
+    server.replies = [LIST];
+    ui.selSite = 'ao3'; ui.selMode = 'real'; ui.topicText = '';
+    await generate.generateList();
+    assert.match(JSON.stringify(server.requests[0].messages), /what_people_know/);
+    // a brief in real-world mode leaves private scenes out
+    const f = store.getChatStore().lists.ao3[0];
+    store.workOf(f);
+    server.requests = [];
+    server.replies = ['notes'];
+    await generate.workTask(f, 'brief', '정리 중', (signal, same) => generate.makeBrief(f, signal, same));
+    assert.match(JSON.stringify(server.requests[0].messages), /outsider's point of view/);
+    // off: neither
+    settings().realKnowledge = false;
+    server.requests = [];
+    server.replies = [LIST];
+    await generate.generateList();
+    assert.doesNotMatch(JSON.stringify(server.requests[0].messages), /what_people_know/);
+    // the work mode never gets it
+    settings().realKnowledge = true;
+    ui.selMode = 'work';
+    server.requests = [];
+    server.replies = [LIST];
+    await generate.generateList();
+    assert.doesNotMatch(JSON.stringify(server.requests[0].messages), /what_people_know/);
+    server.replies = [];
 });
 
 // ---- report -----------------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 // Panel: overlay, bar, list, events, menu entries and start-up
 import { DEFAULT_PROMPTS, defaultSettings, MODES, MODULE, SITES } from './config.js';
 import { $id, chatKey, clampInt, ctx, esc, getSettings, hasChat, resolvedTranslation, saveSettings } from './core.js';
-import { hooks, listPages, secOpen, ui, workSecClosed, workSecOpen } from './state.js';
+import { hooks, listPages, secOpen, taskState, ui, workSecClosed, workSecOpen } from './state.js';
 import { loadBookEntries, presetChoice, presetPicks, readPresetBlocks, WI_MODES } from './gather.js';
 import {
     chapterCharsValue,
@@ -9,23 +9,31 @@ import {
     deleteAllData,
     discardLocalCopy,
     ensureStore,
+    ficAlive,
     findFic,
     flushChatStore,
+    forceSave,
     getChatStore,
+    handleIsOpen,
     loadWork,
+    markChapter,
     newerLocalCopy,
+    openHandle,
+    reloadFromServer,
     removeComment,
     removeFics,
     removePart,
     restoreLocalCopy,
     saveChatStoreNow,
     saveChatStoreSoon,
+    saveConflict,
     saveFailed,
     STATUSES,
     storeError,
     storeState,
     syncListing,
     touchWork,
+    unsavedWithoutCopy,
     warnNotSaved,
     workOf,
     writtenChapters,
@@ -52,9 +60,11 @@ import { PAGE_SIZE, pagerHtml, shown, SITE_PAGES } from './sites.js';
 import {
     applyEditFic,
     applyEditing,
+    editFicChanged,
     editingChanged,
     editingIndex,
     renderEditFic,
+    resumeEditing,
     startEditComment,
     startEditFic,
     startEditPart,
@@ -88,7 +98,7 @@ function buildOverlay() {
     const siteBtns = Object.entries(SITES).map(([id, si]) => `<button class="stff-site" data-site="${id}" aria-label="${esc(si.name)}">${esc(si.label)}</button>`).join('');
     document.body.insertAdjacentHTML('beforeend', `
     <div id="stff_overlay" class="stff-overlay">
-        <div class="stff-window" role="dialog" aria-modal="true" aria-label="팬픽 피드" tabindex="-1">
+        <div class="stff-window" role="dialog" aria-modal="true" aria-label="깡깡 팬픽션" tabindex="-1">
             <div class="stff-top">
                 <b class="stff-brand"><i class="fa-solid fa-book-open"></i> 팬픽</b>
                 <div class="stff-sites">${siteBtns}</div>
@@ -194,8 +204,16 @@ function onPopState() {
 /** One step back inside the panel; false on the list (nowhere to go back to). */
 function stepBack() {
     if (document.querySelector('.popup[open], dialog[open]')) return true;   // a question is open: answered first
-    if (ui.editing) { ui.editing = null; renderWorkLower(); return true; }
-    if (ui.view === 'editfic') { closeEditFic(); return true; }
+    if (ui.editing) {
+        if (editingChanged()) askDropDraft();
+        else { ui.editing = null; renderWorkLower(); }
+        return true;
+    }
+    if (ui.view === 'editfic') {
+        if (editFicChanged()) askDropDraft();
+        else closeEditFic();
+        return true;
+    }
     if (ui.view === 'wi') { ui.view = 'settings'; renderAll(); return true; }
     if (ui.view === 'settings') {
         ui.view = ui.backView === 'work' && findFic(ui.openFicId) ? 'work' : 'list';
@@ -205,6 +223,12 @@ function stepBack() {
     }
     if (ui.view === 'work') { ui.view = 'list'; renderAll(); return true; }
     return false;
+}
+
+/** Back (or Esc) in an editor with changes: asks before they are thrown away. */
+async function askDropDraft() {
+    if (!(await confirmBox('고치던 내용을 저장하지 않고 닫을까요?'))) return;
+    if (ui.editing) { ui.editing = null; renderWorkLower(); } else if (ui.view === 'editfic') closeEditFic();
 }
 
 /** While the panel is open the page behind it can't be reached with the keyboard or a screen reader. */
@@ -301,12 +325,20 @@ function renderNotice() {
     const box = $id('stff_notice');
     if (!box) return;
     const copy = ui.localCopy;
-    box.innerHTML = copy ? `<div class="stff-banner" role="alert">
+    const when = copy ? esc(new Date(copy.at).toLocaleString()) : '';
+    box.innerHTML = (saveConflict() ? `<div class="stff-banner" role="alert">
+            <i class="fa-solid fa-code-compare"></i>
+            <span>이 채팅의 팬픽 데이터가 다른 탭이나 기기에서 바뀌었어요. 그 내용을 덮어쓰지 않으려고 저장을 멈췄어요. 어느 쪽을 남길까요?</span>
+            <button data-act="conflict-reload" title="다른 곳에서 바꾼 내용을 불러와요. 이 창의 내용은 이 기기에 남겨 둬서, 불러온 뒤에도 되돌리기로 고를 수 있어요.">서버 내용 불러오기</button>
+            <button data-act="conflict-force" title="다른 곳에서 바꾼 내용은 사라져요.">이 창 내용으로 덮어쓰기</button>
+        </div>` : '') + (copy ? `<div class="stff-banner" role="alert">
             <i class="fa-solid fa-life-ring"></i>
-            <span>저장에 실패했을 때 이 기기에 남겨 둔 팬픽 데이터가 있어요 (${esc(new Date(copy.at).toLocaleString())}). 서버에 있는 것보다 새것이에요.</span>
+            <span>${copy.conflict
+                ? `다른 탭이나 기기에서 바뀌어서 저장하지 않은, 이 기기의 팬픽 데이터가 있어요 (${when}). 되돌리면 지금 서버에 있는 내용 대신 이 데이터를 저장해요.`
+                : `저장에 실패했을 때 이 기기에 남겨 둔 팬픽 데이터가 있어요 (${when}). 서버에 있는 것보다 새것이에요.`}</span>
             <button data-act="copy-restore">되돌리기</button>
             <button data-act="copy-discard">지우기</button>
-        </div>` : '';
+        </div>` : '');
 }
 
 function renderBar() {
@@ -400,9 +432,23 @@ async function openWork(id) {
     for (let i = 0; i < w.setup.total; i++) {
         if (!w.chapters[i]?.done) { ui.openChapter = i; break; }
     }
+    // a part or comment that was being edited here when another chat was opened
+    const kept = ui.drafts.get(chatKey());
+    if (kept?.editing?.ficId === id) {
+        ui.drafts.delete(chatKey());
+        if (kept.editFic) ui.drafts.set(chatKey(), { editFic: kept.editFic });
+        if (resumeEditing(f, kept.editing)) {
+            ui.openChapter = kept.editing.ci;
+            toastr.info('다른 채팅으로 가기 전에 고치던 내용을 다시 열었어요.');
+        } else {
+            textBox('이어서 고칠 수 없었던 내용', `고치던 부분이 그 사이 바뀌거나 지워져서 편집 창을 다시 열지 못했어요. 필요하면 아래 내용을 복사해 두세요.\n\n${Object.values(kept.editing.draft).join('\n\n')}`);
+        }
+    }
     ui.view = 'work';
     renderAll();
     $id('stff_body').scrollTop = 0;
+    // chapter files that could not be found when the work was read are looked for again
+    loadWork(f).then(() => { if (ui.view === 'work' && ui.openFicId === id) renderWork(); }, () => {});
 }
 
 
@@ -412,11 +458,18 @@ async function onWorkAction(act, el) {
     if (!f) return;
     const w = workOf(f);
     const ci = Math.min(Math.max(0, ui.openChapter), w.setup.total - 1);
+    // after a question: still the same chat and the work still there (another chat may have been opened meanwhile)
+    const h = openHandle();
+    const stillHere = () => {
+        if (!handleIsOpen(h) || !ficAlive(h, f)) { toastr.warning('묻는 동안 다른 채팅이 열렸거나 작품이 지워져서 하지 않았어요.'); return false; }
+        if (busy?.ficId === f.id) { toastr.info('묻는 동안 이 작품을 만드는 작업이 시작돼서 하지 않았어요.'); return false; }
+        return true;
+    };
     switch (act) {
         case 'w-edit-part':
         case 'w-edit-cmt': {
             if (busy?.ficId === f.id) return;
-            if (editingChanged() && !(await confirmBox('고치던 내용을 저장하지 않고 닫을까요?'))) return;
+            if (editingChanged() && (!(await confirmBox('고치던 내용을 저장하지 않고 닫을까요?')) || !stillHere())) return;
             const i = Number(el.dataset.i);
             if (act === 'w-edit-part') startEditPart(f, ci, i); else startEditComment(f, ci, i);
             renderWorkLower();
@@ -438,8 +491,11 @@ async function onWorkAction(act, el) {
         case 'ed-del-part': {
             const idx = editingIndex(f);
             if (idx < 0 || busy?.ficId === f.id) return;
-            if (!(await confirmBox('이 부분을 지울까요? 되돌릴 수 없어요.'))) return;
-            removePart(chapterOf(w, ui.editing.ci), idx);
+            if (!(await confirmBox('이 부분을 지울까요? 되돌릴 수 없어요.')) || !stillHere() || !ui.editing) return;
+            const at = editingIndex(f);
+            if (at < 0) return;
+            removePart(chapterOf(w, ui.editing.ci), at);
+            markChapter(f, ui.editing.ci);
             ui.editing = null;
             touchWork(f);
             saveChatStoreSoon();
@@ -450,9 +506,10 @@ async function onWorkAction(act, el) {
             if (busy?.ficId === f.id) return;
             const ch = chapterOf(w, ci);
             const x = ch.comments[Number(el.dataset.i)];
-            if (!x || !(await confirmBox(`${x.author}의 댓글을 지울까요?${ch.comments.some(y => y.reply_to === Number(el.dataset.i)) ? ' 이 댓글에 달린 답글은 따로 남아요.' : ''}`))) return;
+            if (!x || !(await confirmBox(`${x.author}의 댓글을 지울까요?${ch.comments.some(y => y.reply_to === Number(el.dataset.i)) ? ' 이 댓글에 달린 답글은 따로 남아요.' : ''}`)) || !stillHere()) return;
             if (ui.editing?.ref === x) ui.editing = null;
             removeComment(ch, ch.comments.indexOf(x));
+            markChapter(f, ci);
             touchWork(f);
             saveChatStoreSoon();
             renderWorkLower();
@@ -476,7 +533,7 @@ async function onWorkAction(act, el) {
             await workTask(f, 'brief', '원작 자료 정리 중', (signal, same) => makeBrief(f, signal, same));
             return;
         case 'w-outline':
-            if (w.outline.length && !(await confirmBox('지금 개요를 새로 만든 개요로 바꿀까요?'))) return;
+            if (w.outline.length && (!(await confirmBox('지금 개요를 새로 만든 개요로 바꿀까요?')) || !stillHere())) return;
             await workTask(f, 'outline', '개요 만드는 중', (signal, same) => makeOutline(f, {}, signal, same));
             return;
         case 'w-outline-add':
@@ -490,14 +547,16 @@ async function onWorkAction(act, el) {
             return;
         case 'w-end':
             chapterOf(w, ci).done = true;
+            markChapter(f, ci);
             saveChatStoreSoon();
             renderWork();
             return;
         case 'w-dellast': {
             const ch = chapterOf(w, ci);
-            if (!ch.parts.length || !(await confirmBox('이 화의 마지막 부분을 지울까요?'))) return;
+            if (!ch.parts.length || !(await confirmBox('이 화의 마지막 부분을 지울까요?')) || !stillHere()) return;
             ch.parts.pop();
             ch.done = false;
+            markChapter(f, ci);
             saveChatStoreSoon();
             renderWork();
             return;
@@ -519,8 +578,9 @@ async function onWorkAction(act, el) {
             return;
         case 'w-clearcomments': {
             const ch = chapterOf(w, ci);
-            if (!(await confirmBox('이 화의 댓글을 모두 지울까요?'))) return;
+            if (!(await confirmBox('이 화의 댓글을 모두 지울까요?')) || !stillHere()) return;
             ch.comments = [];
+            markChapter(f, ci);
             saveChatStoreSoon();
             renderWork();
             return;
@@ -569,9 +629,12 @@ async function onClick(e) {
         case 'stop': busy?.controller.abort(); return;
         case 'reload-store': loadChatData(); renderAll(); return;
         case 'data-delete-all': {
-            if (busy || !getChatStore()) return;
+            const h = openHandle();
+            if (busy || !h) return;
             if (!(await confirmBox('이 채팅의 팬픽 목록·본문·댓글·월드 인포 선택을 서버에서 모두 지울까요? 되돌릴 수 없어요. 남기고 싶은 작품은 먼저 내보내 주세요.'))) return;
-            const left = await deleteAllData();
+            // the chat that was asked about, and only while it is still the open one
+            if (!handleIsOpen(h) || busy) { toastr.warning('묻는 동안 다른 채팅이 열렸거나 작업이 시작돼서 지우지 않았어요.'); return; }
+            const left = await deleteAllData(h);
             listPages.clear();
             ui.localCopy = null;
             if (left) toastr.warning(`이 채팅의 팬픽 데이터를 지웠지만, 서버의 파일 ${left}개는 지우지 못했어요 (이름이 stff-로 시작하는 파일). 서버 연결을 확인해 주세요.`, '', { timeOut: 10000 });
@@ -584,6 +647,13 @@ async function onClick(e) {
             const f = findFic(el.dataset.id);
             if (!f) return;
             startEditFic(f, ui.view === 'work' ? 'work' : 'list');
+            // the listing editor of this work that was open when another chat was opened
+            const kept = ui.drafts.get(chatKey());
+            if (kept?.editFic?.id === f.id) {
+                ui.editFic = { ...kept.editFic, back: ui.editFic.back };
+                if (kept.editing) ui.drafts.set(chatKey(), { editing: kept.editing }); else ui.drafts.delete(chatKey());
+                toastr.info('다른 채팅으로 가기 전에 고치던 내용을 다시 열었어요.');
+            }
             renderAll();
             $id('stff_body').scrollTop = 0;
             $id('stff_body').querySelector('[data-ef="title"]')?.focus();
@@ -601,8 +671,39 @@ async function onClick(e) {
             el.disabled = true;
             const ok = await saveChatStoreNow();
             if (ok) toastr.success('저장했어요.');
+            else if (saveConflict()) warnNotSaved();
             else toastr.error('아직 저장되지 않아요. 실리태번 서버가 켜져 있는지, 저장 공간이 남았는지 확인해 주세요.');
             renderBar();
+            return;
+        }
+        case 'conflict-reload': {
+            const h = openHandle();
+            if (!h) return;
+            if (busy?.chatId === chatKey()) { toastr.info('이 채팅의 작업이 끝난 뒤에 눌러 주세요.'); return; }
+            if (!(await confirmBox('서버에 있는 내용(다른 탭이나 기기에서 바꾼 것)을 불러올까요? 이 창에서 고친 내용은 이 기기에 남겨 두고, 불러온 뒤 위의 "되돌리기"로 다시 고를 수 있어요.'))) return;
+            if (!handleIsOpen(h)) { toastr.warning('묻는 동안 다른 채팅이 열려서 하지 않았어요.'); return; }
+            let ok = await reloadFromServer();
+            if (!ok) {
+                if (!(await confirmBox('이 창의 내용을 이 기기에 남겨 두지 못했어요. 그래도 불러오면 이 창에서 고친 내용은 사라져요. 불러올까요?'))) return;
+                if (!handleIsOpen(h)) return;
+                ok = await reloadFromServer(true);
+            }
+            // the works are other objects now
+            ui.editing = null;
+            ui.editFic = null;
+            ui.view = 'list';
+            listPages.clear();
+            renderAll();
+            checkLocalCopy();
+            return;
+        }
+        case 'conflict-force': {
+            const h = openHandle();
+            if (!h || !(await confirmBox('이 창의 내용으로 서버의 팬픽 데이터를 덮어쓸까요? 다른 탭이나 기기에서 바꾼 내용은 사라져요.'))) return;
+            if (!handleIsOpen(h)) { toastr.warning('묻는 동안 다른 채팅이 열려서 하지 않았어요.'); return; }
+            if (await forceSave()) toastr.success('이 창의 내용으로 저장했어요.');
+            else warnNotSaved();
+            renderAll();
             return;
         }
         case 'bad-reply': {
@@ -615,10 +716,14 @@ async function onClick(e) {
         }
         case 'import': {
             if (busy || !hasChat()) return;
+            const chat = chatKey();
             const text = await pickJsonFile();
             if (text == null) return;
+            // into the chat it was started in (the file picker may stay open while another chat is opened)
+            if (chatKey() !== chat) { toastr.warning('파일을 고르는 동안 다른 채팅이 열려서 가져오지 않았어요.'); return; }
             try {
                 await ensureStore();
+                if (chatKey() !== chat) { toastr.warning('불러오는 동안 다른 채팅이 열려서 가져오지 않았어요.'); return; }
                 const f = addImportedWork(readWorkFile(text));
                 if (!(await saveChatStoreNow())) warnNotSaved();
                 ui.selSite = f.site;
@@ -661,10 +766,13 @@ async function onClick(e) {
             return;
         }
         case 'clear': {
-            if (!(await confirmBox(`${SITES[ui.selSite].label} · ${MODES[ui.selMode].label} 목록을 모두 지울까요? 쓴 본문과 댓글도 같이 지워져요.`)) || !hasChat()) return;
+            const h = openHandle();
+            const site = ui.selSite;
             const mode = ui.selMode;
-            removeFics(ui.selSite, f => f.mode === mode);
-            if (!(await saveChatStoreNow())) warnNotSaved();
+            if (!h || !(await confirmBox(`${SITES[site].label} · ${MODES[mode].label} 목록을 모두 지울까요? 쓴 본문과 댓글도 같이 지워져요.`))) return;
+            if (!handleIsOpen(h)) { toastr.warning('묻는 동안 다른 채팅이 열려서 지우지 않았어요.'); return; }
+            removeFics(site, f => f.mode === mode, h);
+            if (!(await saveChatStoreNow(h))) warnNotSaved(h);
             renderBar();
             renderList();
             return;
@@ -673,10 +781,13 @@ async function onClick(e) {
             if (!hasChat()) return;
             if (busy?.ficId === el.dataset.id) { toastr.info('이 작품을 만드는 중이라 지금은 지울 수 없어요. 멈추거나 끝난 뒤에 지워 주세요.'); return; }
             const f = findFic(el.dataset.id);
+            const h = openHandle();
+            const site = ui.selSite;
             if (f && writtenChapters(f) && !(await confirmBox(`"${f.title}"을(를) 지울까요? 쓴 본문과 댓글도 같이 지워져요.`))) return;
+            if (!handleIsOpen(h)) { toastr.warning('묻는 동안 다른 채팅이 열려서 지우지 않았어요.'); return; }
             const id = el.dataset.id;
-            removeFics(ui.selSite, x => x.id === id);
-            saveChatStoreSoon();
+            removeFics(site, x => x.id === id, h);
+            saveChatStoreSoon(h);
             renderBar();
             renderList();
             return;
@@ -729,13 +840,21 @@ function onKeyDown(e) {
     if (e.key === 'Tab') { trapTab(e); return; }
     if (e.key === 'Escape' && !e.isComposing) {
         // Esc in an editor closes the editor, not the panel
+        // the question opens once this key press is over (it would otherwise close it right away)
         if (t.closest?.('.stff-editor') && ui.editing) {
             e.stopPropagation();
+            e.preventDefault();
+            if (editingChanged()) { setTimeout(askDropDraft, 0); return; }
             ui.editing = null;
             renderWorkLower();
             return;
         }
-        if (ui.view === 'editfic') { e.stopPropagation(); closeEditFic(); return; }
+        if (ui.view === 'editfic') {
+            e.stopPropagation();
+            e.preventDefault();
+            if (editFicChanged()) setTimeout(askDropDraft, 0); else closeEditFic();
+            return;
+        }
         return;
     }
     if (e.key !== 'Enter' || e.isComposing) return;
@@ -1034,7 +1153,7 @@ function addSettingsDrawer() {
     <div id="stff_drawer" class="extension_settings">
       <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-          <b>팬픽 피드</b>
+          <b>깡깡 팬픽션</b>
           <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
@@ -1053,11 +1172,20 @@ function onChatChanged() {
     // a running task is not stopped: it finishes into the chat it was started in (see runTask)
     // the same chat was only loaded again (a reload, another extension): what is open and being typed stays
     if (chat && chat === shownChat) return;
+    // what was being typed in an editor is kept for a while, per chat: opening that work (or its listing editor)
+    // again there puts it back
+    if (shownChat) {
+        const editing = ui.editing && editingChanged() ? ui.editing : null;
+        const editFic = ui.editFic && editFicChanged() ? ui.editFic : null;
+        if (editing || editFic) ui.drafts.set(shownChat, { editing, editFic });
+    }
     shownChat = chat;
+    taskState.switches++;
     listPages.clear();
     ui.localCopy = null;
     ui.editing = null;
     ui.editFic = null;
+    if (chat && ui.drafts.has(chat) && isOpen()) toastr.info('이 채팅에서 고치던 내용이 남아 있어요. 그 작품(또는 작품 정보 고치기)을 다시 열면 이어서 고칠 수 있어요.', '', { timeOut: 8000 });
     if (ui.view === 'editfic') ui.view = 'list';
     if (isOpen()) loadChatData();
     if (!isOpen()) { if (ui.view === 'work') ui.view = 'list'; return; }
@@ -1079,6 +1207,12 @@ function onChatChanged() {
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
     // a change still waiting for its save goes out when the page is hidden (app switched away, tab closed)
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushChatStore(); });
+    // data that is neither on the server nor on this device would be lost with the page: the browser asks first
+    window.addEventListener('beforeunload', (e) => {
+        if (!unsavedWithoutCopy()) return;
+        e.preventDefault();
+        e.returnValue = '';
+    });
     for (const k of ['CONNECTION_PROFILE_CREATED', 'CONNECTION_PROFILE_UPDATED', 'CONNECTION_PROFILE_DELETED']) {
         if (event_types[k]) eventSource.on(event_types[k], () => { if (isOpen() && ui.view === 'settings' && !ui.apiEdit) rerenderSettingsKeepScroll(); });
     }

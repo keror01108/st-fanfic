@@ -16,6 +16,7 @@ import {
     getChatStore,
     handleIsOpen,
     handleStore,
+    markChapter,
     nextPart,
     normFic,
     notesLanguage,
@@ -64,9 +65,10 @@ async function ruleBlocks(mode, vars) {
     const extra = String((mode === 'real' ? s.extraReal : s.extraWork) ?? '').trim();
     if (extra) out.push(`<extra_instructions>\n${extra}\n</extra_instructions>`);
     if (mode === 'real' && s.mentionScope !== 'all') out.push(`<mention_scope>\n${P(`mention_${s.mentionScope}`, vars)}\n</mention_scope>`);
+    if (mode === 'real' && s.realKnowledge) out.push(`<what_people_know>\n${P('knowledge_real', vars)}\n</what_people_know>`);
     const items = String(s.excludeContent ?? '').trim();
     if (items) out.push(`<excluded_content>\n${P('exclude_content', { ...vars, items })}\n</excluded_content>`);
-    const banned = await bannedPhrasesBlock();
+    const banned = await fromTaskChat('banned', bannedPhrasesBlock);
     if (banned) out.push(banned);
     out.push(`<content_rules>\n${SAFETY_RULE}\n</content_rules>`);
     return out;
@@ -78,12 +80,47 @@ async function ruleBlocks(mode, vars) {
  */
 async function assembleMessages(systemKey, vars, userParts) {
     const s = getSettings();
-    const preset = await buildPresetMessages();
+    const preset = await fromTaskChat('preset', buildPresetMessages);
     const messages = [...preset.before];
     if (s.promptMode !== 'preset') messages.push({ role: 'system', content: P(systemKey, vars) });
     messages.push({ role: 'user', content: userParts.filter(Boolean).join('\n\n') });
     messages.push(...preset.after);
+    messages.push(...tailMessage(vars));
     return messages;
+}
+
+const tails = new WeakSet();   // 맨 밑 프롬프트 messages: they stay last, also when a request is retried
+
+/**
+ * 맨 밑 프롬프트: the last message of a request (user or assistant role), as a list of 0 or 1 messages. Only in
+ * extension prompt mode (in preset mode the preset's own toggles close the request), and only when on and not empty.
+ */
+function tailMessage(vars = {}) {
+    const s = getSettings();
+    if (!s.tailEnabled || s.promptMode === 'preset') return [];
+    const text = P('tail', vars).trim();
+    if (!text) return [];
+    const msg = { role: s.tailRole === 'assistant' ? 'assistant' : 'user', content: text };
+    tails.add(msg);
+    return [msg];
+}
+
+/**
+ * Material a task reads from the chat it was started in (story, memory, world info, preset toggles with their
+ * macros and variables, Slop-killer phrases): read once, while that chat is open and the same from start to end of
+ * the reading, then kept for the task's later requests. When another chat is opened meanwhile, the task stops
+ * instead of mixing in the other chat's material.
+ */
+async function fromTaskChat(key, read) {
+    const b = busy;
+    if (!b) return read();
+    if (b.snap.has(key)) return b.snap.get(key);
+    const switches = taskState.switches;
+    if (chatKey() !== b.chatId) throw codedError('context-away');
+    const value = await read();
+    if (chatKey() !== b.chatId || taskState.switches !== switches) throw codedError('context-away');
+    b.snap.set(key, value);
+    return value;
 }
 
 /** Connection used for a separate translation: the translation connection, or the generation connection when that is "같이". */
@@ -136,8 +173,9 @@ async function runTask(what, label, extra, fn) {
     const chatId = chatKey();
     if (!chatId) { toastr.warning('먼저 채팅을 열어 주세요.'); return false; }
     const controller = new AbortController();
-    busy = { controller, chatId, what, label, ...extra, data: null, names: chatNames() };
+    busy = { controller, chatId, what, label, ...extra, data: null, names: chatNames(), snap: new Map() };
     taskState.names = busy.names;
+    taskState.chat = chatId;
     hooks.renderBar();
     hooks.rerenderView();
     let ok = false;
@@ -157,7 +195,7 @@ async function runTask(what, label, extra, fn) {
         const away = !handleIsOpen(data);
         if (!ok) {
             if (away) toastr.warning('결과는 만들었지만 아직 저장하지 못했어요. 그 채팅을 다시 열면 다시 저장해요.', FAIL_TITLE[what] ?? '', { timeOut: 10000 });
-            else warnNotSaved();
+            else warnNotSaved(data);
         } else if (away) {
             toastr.success('작업을 시작한 채팅으로 돌아가면 볼 수 있어요.', DONE_TITLE[what] ?? '다 만들었어요', { timeOut: 8000 });
         }
@@ -165,6 +203,7 @@ async function runTask(what, label, extra, fn) {
         if (e?.name === 'AbortError') toastr.info('멈췄어요.');
         else if (e?.code === 'chat-changed') toastr.warning('시작하자마자 채팅이 바뀌어서 만들지 않았어요.');
         else if (e?.code === 'data-gone') toastr.warning('만드는 동안 그 채팅의 팬픽 데이터가 지워져서 결과를 버렸어요.');
+        else if (e?.code === 'context-away') toastr.warning('그 채팅의 내용(채팅·기억·월드 인포·변수)을 읽어야 하는데 다른 채팅이 열려 있어서, 두 채팅의 내용이 섞이지 않게 멈췄어요. 그 채팅으로 돌아가서 다시 눌러 주세요.', '', { timeOut: 10000 });
         else if (e?.code === 'work-gone') toastr.warning('만드는 동안 작품이 지워져서 결과를 버렸어요.');
         else if (e?.code === 'work-edited') toastr.warning('만드는 동안 이 작품의 설정·요약·개요가 바뀌어서 결과를 넣지 않았어요. 다시 눌러 주세요.', '', { timeOut: 8000 });
         else {
@@ -174,6 +213,7 @@ async function runTask(what, label, extra, fn) {
     } finally {
         busy = null;
         taskState.names = null;
+        taskState.chat = null;
         hooks.renderBar();
         hooks.rerenderView();
     }
@@ -232,11 +272,15 @@ function badReply(message) {
 async function requestChecked(what, messages, signal, conn, model, tokens, read) {
     const label = busy?.label;
     for (let attempt = 0; ; attempt++) {
-        const msgs = attempt ? [...messages, { role: 'user', content: RETRY_NOTE }] : messages;
-        const raw = await callModel(msgs, signal, conn, model, tokens);
+        const note = { role: 'user', content: RETRY_NOTE };
+        const tailLast = tails.has(messages.at(-1));
+        const msgs = !attempt ? messages
+            : tailLast ? [...messages.slice(0, -1), note, messages.at(-1)] : [...messages, note];
+        const info = {};
+        const raw = await callModel(msgs, signal, conn, model, tokens, info);
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         try {
-            const out = read(String(raw ?? ''));
+            const out = read(String(raw ?? ''), info);
             if (attempt && label) setBusyLabel(label);
             return out;
         } catch (e) {
@@ -274,7 +318,7 @@ async function buildListRequest(site, mode, count, topic) {
     const lang = resolvedLanguage();
     const translation = resolvedTranslation();
     const sameCall = !!translation && !s.translateConn;
-    const story = await buildContextBlock();
+    const story = await fromTaskChat('story', buildContextBlock);
 
     let modeText;
     if (mode === 'work') {
@@ -317,19 +361,46 @@ export function generateList() {
         });
         if (salvaged) toastr.info('응답이 중간에 끊겨서, 완성된 작품만 가져왔어요.');
         if (!same()) throw chatChangedError();
-        const made = arr.map(o => normFic(o, site, mode, req.lang, req.sameCall && typeof o?.title_tr === 'string' && (typeof o.summary_tr === 'string' || !o.summary) ? req.translation : '')).filter(f => f.title);
+        // nothing to translate when the list is already in the reading language
+        const noNeed = !!req.translation && sameLanguage(req.translation, req.lang || SITES[site].lang);
+        const made = arr.map((o) => {
+            const f = normFic(o, site, mode, req.lang, '');
+            // the listing as stored: one translation per tag (empty where the tag already is in the reading language)
+            const tagsDone = !f.tags.length || f.tags_tr.length === f.tags.length || noTagTranslation(o);
+            if (req.translation && (noNeed || (req.sameCall && translatedInReply(o) && tagsDone))) f.trLang = req.translation;
+            return f;
+        }).filter(f => f.title);
         const st = taskStore();
         const fandom = String(json?.fandom ?? '').trim();
         if (mode === 'work' && !st.fandom && fandom) st.fandom = fandom.slice(0, 200);
         st.lists[site] = [...made, ...(st.lists[site] ?? [])];
         if (handleIsOpen(busy?.data)) listPages.set(`${site}:${mode}`, 1);
-        if (!(await saveChatStoreNow(busy?.data ?? undefined)) && busy?.data && handleIsOpen(busy.data)) warnNotSaved();
+        if (!(await saveChatStoreNow(busy?.data ?? undefined)) && busy?.data && handleIsOpen(busy.data)) warnNotSaved(busy.data);
         hooks.rerenderView();
-        if (req.translation && !req.sameCall) {
+        const untranslated = made.filter(f => f.trLang !== req.translation);
+        if (req.translation && !req.sameCall && untranslated.length) {
             setBusyLabel('번역 중');
-            await translateFicFields(made, req.translation, signal, same);
+            await translateFicFields(untranslated, req.translation, signal, same);
         }
     });
+}
+
+/**
+ * Did a listing in the reply come with every translation field: the title's, the summary's (when it has one) and one
+ * tag translation per tag? (An empty field is allowed: the prompt asks for that when the original already is in the
+ * reading language.) A listing missing any of them stays untranslated and shows up in 번역 N.
+ */
+function translatedInReply(o) {
+    if (!o || typeof o.title_tr !== 'string') return false;
+    if (String(o.summary ?? '').trim() && typeof o.summary_tr !== 'string') return false;
+    const tags = Array.isArray(o.tags) ? o.tags : (typeof o.tags === 'string' && o.tags.trim() ? o.tags.split(/[,，、]/) : []);
+    if (tags.length && (!Array.isArray(o.tags_tr) || o.tags_tr.length !== tags.length)) return false;
+    return true;
+}
+
+/** The reply gave a translation entry for every tag, and all of them empty (every tag already in the reading language). */
+function noTagTranslation(o) {
+    return Array.isArray(o?.tags_tr) && o.tags_tr.length > 0 && o.tags_tr.every(x => !String(x ?? '').trim());
 }
 
 /** Translates [{ text }] with the translate prompt; returns the translations in the same order ('' = keep the original). */
@@ -342,6 +413,7 @@ async function translateTexts(texts, translation, signal) {
         const messages = [
             { role: 'system', content: P('translate_system') },
             { role: 'user', content: `${P('translate', { translation })}\n\n${JSON.stringify({ items })}` },
+            ...tailMessage({ translation }),
         ];
         const got = await requestChecked('translate', messages, signal, conn, model, 0, (raw) => {
             const { json } = readJsonOrSalvage(raw, 'items');
@@ -494,12 +566,12 @@ async function workCommon(f) {
 /** Canon brief: the chat (and memory / world info) condensed once per work, then reused by every request of it. */
 export async function makeBrief(f, signal, same) {
     const vars = { ...baseVars(f.site), notes_language: notesLanguage(), max: 3000 };
-    const story = await buildContextBlock();
+    const story = await fromTaskChat('story', buildContextBlock);
     const messages = await assembleMessages('system_brief', vars, [
         `<story_context>\n${story}\n</story_context>`,
         workBlock(f),
         plotBlock(f),
-        `<task>\n${P('brief_task', vars)}\n</task>`,
+        `<task>\n${P('brief_task', vars)}${f.mode === 'real' && getSettings().realKnowledge ? `\n${P('brief_real', vars)}` : ''}\n</task>`,
         `<content_rules>\n${SAFETY_RULE}\n</content_rules>`,
     ]);
     const text = await requestChecked('brief', messages, signal, getSettings().profileId, '', 0, (raw) => {
@@ -572,6 +644,22 @@ export async function makeOutline(f, { addOne = false } = {}, signal, same) {
     saveSoon();
 }
 
+const CUT_REASONS = new Set(['length', 'max_tokens', 'max_output_tokens', 'model_length']);
+
+/**
+ * Was a passage cut off by the token limit? The reply says so where the connection passes it on (OpenAI-style APIs,
+ * most profiles). Where it doesn't (main API, Claude and Gemini through SillyTavern), a passage counts as cut off when
+ * its closing </recap> is missing and it stops in the middle of a sentence (or the <recap> line itself is unfinished).
+ */
+function cutOff(raw, info) {
+    const reason = String(info?.finish ?? '').toLowerCase();
+    if (reason) return CUT_REASONS.has(reason);
+    const text = stripThinking(raw).replace(/```\s*$/, '').trim();
+    if (/<\/recap>/i.test(text)) return false;
+    if (/<recap>/i.test(text)) return true;
+    return !/[.!?。！？…‥"'”’」』）)\]〉》~♡♥☆★*—―-]$/.test(text);
+}
+
 function splitRecap(raw) {
     let text = stripThinking(raw).replace(/^```\w*\n?/, '').replace(/```\s*$/, '');
     let recap = '';
@@ -612,19 +700,22 @@ export async function writePart(f, ci, { redo = false } = {}, signal, same) {
         ...c.rules,
         P('write_format', { ...c.vars, language }),
     ]);
-    const { text, recap } = await requestChecked('part', messages, signal, getSettings().profileId, '', Math.ceil(target * 2) + 800, (raw) => {
+    const { text, recap, cut } = await requestChecked('part', messages, signal, getSettings().profileId, '', Math.ceil(target * 2) + 800, (raw, info) => {
         const got = splitRecap(raw);
         if (!got.text) throw badReply('응답에 본문이 없었어요.');
-        return got;
+        return { ...got, cut: cutOff(raw, info) };
     });
     if (!same()) throw chatChangedError();
     const part = { text, recap, at: Date.now() };
     if (redo && ch.parts.length) ch.parts[ch.parts.length - 1] = part;
     else ch.parts.push(part);
-    // a reply far shorter than asked for was probably cut off: keep the chapter open (이어 쓰기 / 여기서 끝내기)
+    // a reply cut off by the token limit, or far shorter than asked for, does not end the chapter: it stays open
+    // (이어 쓰기 / 여기서 끝내기)
     const short = charCount(text) < target * 0.4;
-    ch.done = isLast && !short;
-    if (isLast && short) toastr.info('이번 부분이 요청한 분량보다 많이 짧아서, 이 화를 끝내지 않고 열어 뒀어요. 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.', '', { timeOut: 8000 });
+    ch.done = isLast && !short && !cut;
+    if (cut) toastr.info(`응답이 최대 응답 토큰에 닿아 중간에 끊겼어요.${isLast ? ' 이 화를 끝내지 않고 열어 뒀으니 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.' : ''} 자주 끊기면 설정의 최대 응답 토큰을 늘려 주세요.`, '', { timeOut: 10000 });
+    else if (isLast && short) toastr.info('이번 부분이 요청한 분량보다 많이 짧아서, 이 화를 끝내지 않고 열어 뒀어요. 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.', '', { timeOut: 8000 });
+    markChapter(f, ci);
     saveSoon();
 }
 
@@ -695,6 +786,7 @@ export async function makeComments(f, ci, signal, same) {
     });
     if (!made.length) throw new Error('응답에서 댓글을 찾지 못했어요.');
     ch.comments.push(...made);
+    markChapter(f, ci);
     saveSoon();
     if (translation && !sameCall && !sameLanguage(translation, language)) {
         hooks.rerenderView();
@@ -706,6 +798,7 @@ export async function makeComments(f, ci, signal, same) {
             x.body_tr = tr[k].slice(0, 4000);
             x.trLang = translation;
         });
+        markChapter(f, ci);
         saveSoon();
     }
 }
@@ -720,6 +813,7 @@ export async function translateChapter(f, ci, signal, same) {
         const messages = [
             { role: 'system', content: P('translate_system') },
             { role: 'user', content: `<passage>\n${p.text}\n</passage>\n\n${P('translate_text', { translation })}` },
+            ...tailMessage({ translation }),
         ];
         const text = await requestChecked('trtext', messages, signal, conn, model, Math.ceil(charCount(p.text) * 2.2) + 400, (raw) => {
             const t = stripThinking(raw).replace(/^```\w*\n?|```\s*$/g, '').replace(/<\/?passage>/gi, '').trim();
@@ -729,6 +823,7 @@ export async function translateChapter(f, ci, signal, same) {
         if (!same()) throw chatChangedError();
         p.text_tr = text;
         p.trLang = translation;
+        markChapter(f, ci);
         saveSoon();
         hooks.rerenderView();
     }
@@ -750,6 +845,7 @@ export async function translateComments(f, ci, signal, same) {
         x.trLang = translation;
     });
     if (missing) toastr.warning(`댓글 ${missing}개는 번역이 빠져서 원문으로 남겨 뒀어요. 다시 누르면 그것만 번역해요.`);
+    markChapter(f, ci);
     saveSoon();
 }
 

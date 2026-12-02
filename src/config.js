@@ -30,10 +30,13 @@ export const defaultSettings = Object.freeze({
     prompts: {},                 // user edits of DEFAULT_PROMPTS
     promptSaves: [],             // 따로 저장한 프롬프트: [{ id, key, name, text }]
     promptUse: {},               // item key → id of the saved prompt used instead of it
+    tailEnabled: false,          // 맨 밑 프롬프트: one more message at the very end of every generation request (extension prompt mode)
+    tailRole: 'user',            // 'user' | 'assistant'
     extraWork: '',               // 추가 지시 · 작품 모드 (every generation in that mode)
     extraReal: '',               // 추가 지시 · 현실 모드
     excludeContent: '',          // 넣지 않을 것 (every generation)
     mentionScope: 'all',         // 현실 모드 언급 범위: all | char (only {{char}}) | npc (side characters too) | none (no story people)
+    realKnowledge: true,         // 현실 모드: writers and readers only know what is public in their world (knowledge_real, brief_real)
     useSlopKiller: false,        // when Slop-killer is installed: put its saved banned phrases into list (and later text) requests
     maxTokens: 4000,
     workDefaults: { chapterChars: 5000, partChars: 2000, commentCount: 6 },   // last values used in a work's setup
@@ -226,6 +229,12 @@ Escape double quotes inside strings.`,
     mention_char: `STRICT — ONLY {{char}}: works (and anything written about them) may feature, mention and discuss {{char}}, but must not mention, name, describe or allude to {{user}} or any other person from the story or the world information — not by name, nickname, title, appearance or role. Where the story involves others, write about {{char}} alone and leave everyone else out. This overrides every other instruction in this request that asks for anyone else.`,
     mention_npc: `Named side characters of the story — anyone who appears in the story or the world information besides {{char}} and {{user}} — DO appear too: alongside {{char}} and {{user}}, let works feature or mention them (as subjects of a work, side characters in it, or people whose public moments inspired it), as far as people in this world would know them.`,
     mention_none: `STRICT — NO STORY PEOPLE: do not mention, name, describe or allude to {{char}}, {{user}} or any other person from the story or the world information — not by name, nickname, title, appearance or role. No work is about them or about what they did. Write about other people and subjects of this world instead (its own public figures, popular works, places and happenings). This overrides every other instruction in this request that asks for them.`,
+    knowledge_real: `STRICT — WHAT PEOPLE IN THIS WORLD CAN KNOW: everyone who writes, tags or comments here lives in the world of the story and was not there for most of it. They only know what is public in their world: news and official announcements, broadcasts, public records, posts, photos and videos online, things said or done in public, rumors, and what they happened to see themselves. The story material in this request shows far more than that; use it only to judge what became public and how it looks from outside.
+- Before using any detail of the story, ask how an outsider would have learned it. If there is no plausible public source, they do not know it.
+- Unknown to them unless it became public: private conversations and the exact words said in them, thoughts and feelings, secrets and hidden identities, confessions, what happened behind closed doors or with only the people involved present, private nicknames, plans, and relationships nobody announced.
+- Never state such details as facts and never quote private lines. A work or comment may only touch them as the writer's invention, guess, wish or headcanon, or as a rumor, clearly framed that way (speculation, "what if", "rumor has it", self-indulgent AU), and it usually gets them partly wrong.
+- Public facts may be used as facts, though people still exaggerate, misremember and argue about them.`,
+    brief_real: `The writer of this work lives in that world and only knows what is public there. Write the notes from an outsider's point of view: only what people of that world could have learned (news, official announcements, broadcasts, public records, posts online, rumors, things done or said in public), as outsiders see it, including common rumors and misunderstandings. Leave out everything only the people involved could know: private conversations and the exact words said in them, thoughts and feelings, secrets, hidden identities, what happened in private.`,
     exclude_content: `NEVER include any of the following anywhere in what you write — titles, summaries, tags, story text, comments, names — not even partly, reworded, abbreviated, misspelled on purpose or hinted at. Where something would call for one of them, write it differently instead. This overrides every other instruction in this request. The list was written by the user (it may be in any language, separated by commas or new lines; follow its intent):
 {{items}}`,
     banned_phrases: `The user keeps a list of phrases they never want to see. Do not use any of them anywhere in what you write (titles, summaries, tags, story text, comments and names) — not in another language, not with a different ending, and not reworded so that it says the same thing. Find a different way to put it.
@@ -237,6 +246,7 @@ Phrases: {{list}}`,
     language_foreign: `This is a {{language}}-localized version of {{site}}, whose users normally write in {{native}}. The site guide's example tags and phrases are written in {{native}} — never copy them; use natural {{language}} equivalents with the same meaning.`,
     translation_same: `ALSO fill "title_tr" and "summary_tr" with natural {{translation}} translations, and "tags_tr" with the {{translation}} translation of each tag (same order and number as "tags"). Leave a field empty ("" or []) when the original is already in {{translation}}.`,
     translate_system: `You are a professional translator of fandom and web fiction text.`,
+    tail: '',
     translate: `Translate the "text" of every item into natural {{translation}}, the way {{translation}}-speaking fans would write it. Keep the tone, line breaks (\\n), fandom slang and formatting. Keep personal names as they are, or transliterate them only when that is how {{translation}} speakers would write them. Tags stay short like tags. If a text is already in {{translation}}, return "" for it. Reply with JSON only, in this exact shape: {"items":[{"id":0,"text":"..."}]}`,
     translate_comments_same: `Fill "body_tr" with a natural {{translation}} translation of each comment; leave it empty when the comment is already in {{translation}}.`,
     translate_text: `Translate the fan fiction passage in <passage> into natural {{translation}}, as a skilled literary translator would. Keep the paragraph breaks, the tone, the voice and the formatting. Keep personal names as they are, or transliterate them only when that is how {{translation}} speakers write them. Output only the translation.`,
@@ -283,6 +293,7 @@ export const PROMPT_LABELS = {
     system_write: '역할 · 개요·본문 쓰기 (확장 프롬프트 방식에서만)',
     system_brief: '역할 · 원작 자료 요약 (확장 프롬프트 방식에서만)',
     system_comments: '역할 · 댓글 쓰기 (확장 프롬프트 방식에서만)',
+    tail: '맨 밑 프롬프트 (켰을 때만 — 요청 맨 끝 메시지)',
     mode_work: '목록 · 작품 모드 ({{fandom_rule}}=작품 제목 규칙)',
     mode_real: '목록 · 현실 모드',
     fandom_known: '목록 · 작품 제목이 정해져 있을 때 ({{fandom}}=제목)',
@@ -299,6 +310,8 @@ export const PROMPT_LABELS = {
     mention_char: '현실 모드 언급 범위 · 캐릭터만 언급',
     mention_npc: '현실 모드 언급 범위 · 주변 인물도 언급',
     mention_none: '현실 모드 언급 범위 · 인물 언급 금지',
+    knowledge_real: '현실 모드 · 공개된 것만 알기 (설정에서 켰을 때)',
+    brief_real: '현실 모드 · 원작 자료 요약을 공개된 것만으로 (설정에서 켰을 때)',
     exclude_content: '넣지 않을 것 ({{items}}=적은 목록)',
     banned_phrases: 'Slop-killer 금지어 ({{list}}=금지어)',
     language_native: '언어 · 사이트 기본 언어',

@@ -24,7 +24,8 @@ export const ui = {
     inerted: [],           // page elements made inert while the panel is open
     localCopy: null,       // newer copy of this chat's data kept on this device (after a failed save)
     editing: null,         // part / comment being edited on the work page: { kind, ficId, ci, ref, draft, orig }
-    editFic: null,         // listing being edited (작품 정보 고치기 view): { id, back, draft }
+    editFic: null,         // listing being edited (작품 정보 고치기 view): { id, back, draft, orig }
+    drafts: new Map(),     // chat → { editing, editFic } with changes, kept when another chat was opened
 };
 export const listPages = new Map();     // 'site:mode' → page
 export const workSecOpen = new Set();
@@ -35,6 +36,8 @@ export const secOpen = new Set(['conn']);
 // What a running task keeps of the chat it was started in (macros keep using its names after a chat change)
 export const taskState = {
     names: null,           // { char, user }
+    chat: null,            // the chat it was started in (see chatKey)
+    switches: 0,           // goes up whenever another chat is opened (a task reading its chat's material notices)
 };
 
 // Screens register their redraw functions here, so the generation code does not import the screens

@@ -184,7 +184,8 @@ function genRulesHtml() {
             <option value="char" ${s.mentionScope === 'char' ? 'selected' : ''}>캐릭터만 언급 (유저·주변 인물은 언급 안 함)</option>
             <option value="npc" ${s.mentionScope === 'npc' ? 'selected' : ''}>주변 인물도 언급 (캐릭터·유저와 함께 조연도 등장)</option>
             <option value="none" ${s.mentionScope === 'none' ? 'selected' : ''}>인물 언급 금지 (주연·주변 인물을 뺀 내용으로)</option>
-        </select>`;
+        </select>
+        <label class="stff-check"><input type="checkbox" data-set="realKnowledge" ${s.realKnowledge ? 'checked' : ''}><span>현실 모드 · 작가와 독자는 공개된 것만 알게 <small>(둘만의 대화, 속마음, 비밀처럼 채팅에서만 나온 일은 사실처럼 쓰지 않고, 추측·소문·날조로만 다뤄요. 원작 자료 요약도 바깥 사람이 알 수 있는 내용으로만 만들어요. 이미 만든 요약은 작품 화면의 원작 자료 요약에서 "다시 만들기"를 눌러야 바뀌어요)</small></span></label>`;
 }
 
 // ---- prompt editor (edit, 따로 저장, 적용) -----------------------------------
@@ -203,7 +204,7 @@ function promptItemLabel(key) {
 
 function promptEditorHtml() {
     const s = getSettings();
-    if (!DEFAULT_PROMPTS[ui.prKey]) ui.prKey = Object.keys(PROMPT_LABELS)[0];
+    if (!Object.hasOwn(DEFAULT_PROMPTS, ui.prKey)) ui.prKey = Object.keys(PROMPT_LABELS)[0];
     const custom = s.prompts[ui.prKey];
     const edited = typeof custom === 'string' && custom.trim();
     const saved = appliedSave(ui.prKey);
@@ -223,11 +224,17 @@ function promptEditorHtml() {
         </div>`;
     }).join('') : '<p class="stff-hint">아직 없어요. 위에서 항목을 고치고 <b>따로 저장</b>을 누르면 여기에 쌓여요.</p>';
     return `<p class="stff-hint">모델이 읽는 프롬프트를 직접 고칠 수 있어요. 고친 내용은 바로 저장되고, <b>따로 저장</b>하면 이름을 붙여 두었다가 원래 항목 대신 골라 쓸 수 있어요. {{char}}, {{user}} 같은 실리태번 매크로도 돼요.</p>
+        <label class="stff-check"><input type="checkbox" data-set="tailEnabled" ${s.tailEnabled ? 'checked' : ''}><span>맨 밑 프롬프트 사용 <small>(목록의 "맨 밑 프롬프트" 내용을 목록·원작 자료 요약·개요·본문·댓글·번역 요청의 맨 끝에 메시지 하나로 붙여요. 확장 프롬프트 방식일 때만 들어가고, 연결 테스트에는 안 붙어요)</small></span></label>
+        <label>맨 밑 프롬프트 롤</label>
+        <select data-set="tailRole">
+            <option value="user" ${s.tailRole === 'assistant' ? '' : 'selected'}>User</option>
+            <option value="assistant" ${s.tailRole === 'assistant' ? 'selected' : ''}>Assistant (AI가 이 글에 이어서 답해요)</option>
+        </select>
         <select id="stff_pr_key">${order.map(k => `<option value="${k}" ${k === ui.prKey ? 'selected' : ''}>${esc(promptItemLabel(k))}</option>`).join('')}</select>
         ${saved ? `<div class="stff-pr-use">${saved.text.trim()
             ? `<i class="fa-solid fa-star"></i> 지금은 따로 저장한 <b>${esc(saved.name)}</b>이(가) 이 항목 대신 쓰여요. 아래 내용은 적용을 풀면 다시 쓰여요.`
             : `<i class="fa-regular fa-star"></i> 따로 저장한 <b>${esc(saved.name)}</b>을(를) 적용했지만 비어 있어서, 지금은 아래 원래 항목이 쓰여요.`} <button data-act="ps-off" data-id="${esc(saved.id)}">적용 해제</button></div>` : ''}
-        <textarea id="stff_pr_box" rows="10">${esc(edited ? custom : DEFAULT_PROMPTS[ui.prKey])}</textarea>
+        <textarea id="stff_pr_box" rows="10" ${ui.prKey === 'tail' ? 'placeholder="여기 적은 글이 요청 맨 끝에 붙어요 (위에서 &quot;맨 밑 프롬프트 사용&quot;을 켜야 들어가요). 예: 출력은 반드시 JSON 하나만."' : ''}>${esc(edited ? custom : DEFAULT_PROMPTS[ui.prKey])}</textarea>
         <div class="stff-row">
             <span class="stff-hint" id="stff_pr_state">${edited ? '수정됨' : '기본값'}</span>
             <span class="stff-bar-gap"></span>
@@ -247,7 +254,7 @@ function slopSectionHtml() {
 }
 
 export async function memoryListHtml() {
-    const slots = await extMemorySlots();
+    const slots = await extMemorySlots(true);
     if (!slots.length) return '<p class="stff-hint">지금은 다른 확장이 넣은 기억이 없어요. 본 채팅에서 답변을 한 번 받으면 (기억 확장이 작동하면) 여기에 나타나요.</p>';
     return slots.map(x => `<label class="stff-check"><input type="checkbox" class="stff-mem-check" data-key="${esc(x.key)}" ${x.on ? 'checked' : ''}><span><b>${esc(x.label)}</b> <small>${esc(truncate(x.text.replace(/\s+/g, ' '), 90))} · ${x.text.length.toLocaleString()}자</small></span></label>`).join('');
 }
