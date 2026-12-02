@@ -68,6 +68,7 @@ const fakeFetch = async (url, init = {}) => {
         if (!server.filesOk || server.failUpload?.(body.name)) return reply(500, { error: 'disk full' });
         server.files.set(body.name, Buffer.from(body.data, 'base64').toString('utf8'));
         server.uploads.push(body.name);
+        server.afterUpload?.(body.name);   // e.g. another device writing the same file right after
         return reply(200, { path: `user/files/${body.name}` });
     }
     if (path === '/api/files/verify') {
@@ -296,7 +297,8 @@ await test('only changed files are written again', async () => {
     assert.deepEqual(server.uploads, [], 'nothing changed, nothing written');
     a.work.brief = 'changed';
     await store.saveChatStoreNow();
-    assert.deepEqual(server.uploads, [`stff-${pointer().store}-${a.id}.json`], 'only the head of the changed work');
+    // the list goes with it: it marks that the work changed (for other tabs)
+    assert.deepEqual(server.uploads, [`stff-${pointer().store}-${a.id}.json`, `stff-${pointer().store}.json`], 'only the head of the changed work (and the list)');
 });
 
 await test('writing a part rewrites only that chapter; an emptied chapter loses its file', async () => {
@@ -313,7 +315,7 @@ await test('writing a part rewrites only that chapter; an emptied chapter loses 
     server.uploads = [];
     f.work.chapters[1].parts.push({ text: 'More.', recap: '', at: 2 });
     await store.saveChatStoreNow();
-    assert.deepEqual(server.uploads, [`stff-${id}-${f.id}-1.json`]);
+    assert.deepEqual(server.uploads, [`stff-${id}-${f.id}-1.json`, `stff-${id}.json`]);
     f.work.chapters[1].parts = [];
     await store.saveChatStoreNow();
     assert.ok(!server.files.has(`stff-${id}-${f.id}-1.json`), 'empty chapter file removed');
@@ -1811,6 +1813,236 @@ await test('material limits: 0 means everything (card fields, messages, memory, 
     delete context.getCharacterCardFields;
     context.chat = [{ name: 'User', mes: 'Hello there.', is_user: true }, { name: 'Seraphina', mes: 'Welcome to the forest.', is_user: false }];
     server.replies = [];
+});
+
+await test('추론 최소화: the lowest reasoning effort and an instruction in every request (off: neither)', async () => {
+    freshSettings({ minReasoning: true, translateTo: 'Korean', translateConn: 'api:mock' });
+    await freshChat('chat-minreason');
+    server.requests = [];
+    server.replies = [LIST, JSON.stringify({ items: [{ id: 0, text: '번역' }] })];
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    await generate.generateList();
+    assert.equal(server.requests.length, 2);
+    for (const r of server.requests) {
+        assert.equal(r.reasoning_effort, 'min');
+        assert.equal(r.include_reasoning, false);
+        assert.equal(r.messages.filter(m => m.role === 'system').length, 1, 'joins the system message');
+        assert.match(r.messages.find(m => m.role === 'system').content, /Answer right away/);
+    }
+    settings().minReasoning = false;
+    server.requests = [];
+    server.replies = [LIST, JSON.stringify({ items: [{ id: 0, text: '번역' }] })];
+    await generate.generateList();
+    for (const r of server.requests) {
+        assert.ok(!('reasoning_effort' in r) && !JSON.stringify(r.messages).includes('Answer right away'));
+    }
+    server.replies = [];
+});
+
+// ---- review of 0.8.1 ----------------------------------------------------------------------------------------------
+// tabs of one browser share its lock manager (navigator.locks): a fake one that runs requests for one name in turn
+let locksUsed = 0;
+{
+    const chains = new Map();
+    const locks = {
+        request: async (name, fn) => {
+            locksUsed++;
+            const before = chains.get(name) ?? Promise.resolve();
+            let release;
+            const mine = new Promise(r => { release = r; });
+            chains.set(name, before.then(() => mine));
+            await before;
+            try { return await fn(); } finally { release(); }
+        },
+    };
+    Object.defineProperty(globalThis, 'navigator', { value: { ...(globalThis.navigator ?? {}), locks }, configurable: true });
+}
+
+await test('deleting a whole work another tab just wrote into (not opened here): nothing is removed', async () => {
+    freshSettings();
+    const st = await freshChat('chat-delwork-tabs');
+    st.lists.ao3 = [ficWithText('Busy elsewhere')];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    const id = pointer().store;
+    // tab A: the list only (the work not opened)
+    await freshChat('chat-delwork-tabs-x');
+    const a = await freshChat('chat-delwork-tabs', structuredClone(meta));
+    const fid = a.lists.ao3[0].id;
+    // tab B writes into the work
+    const tabB = await import('../src/store.js?tab=delwork');
+    const fb = (await tabB.ensureStore()).lists.ao3[0];
+    await tabB.loadWork(fb);
+    fb.work.chapters[0].parts.push({ text: 'Written in tab B.', recap: '', at: 7 });
+    tabB.markChapter(fb, 0);
+    assert.equal(await tabB.saveChatStoreNow(), true);
+    // tab A deletes the work
+    store.removeFics('ao3', x => x.id === fid);
+    assert.equal(await store.saveChatStoreNow(), false);
+    assert.ok(store.saveConflict());
+    assert.ok(JSON.stringify(fileJson(`stff-${id}-${fid}-0.json`)).includes('Written in tab B'), 'tab B\'s text stays');
+    assert.ok(server.files.has(`stff-${id}-${fid}.json`), 'and its work file');
+    assert.equal(fileJson(`stff-${id}.json`).lists.ao3.length, 1, 'still in the list');
+});
+
+await test('two tabs saving at the very same moment: one waits for the other, and nothing is lost', async () => {
+    freshSettings();
+    const st = await freshChat('chat-sametime');
+    const f = ficWithText('Same time');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const id = pointer().store;
+    const tabB = await import('../src/store.js?tab=sametime');
+    const fb = (await tabB.ensureStore()).lists.ao3[0];
+    await tabB.loadWork(fb);
+    await store.loadWork(f);
+    f.work.chapters[0].parts.push({ text: 'From A.', recap: '', at: 1 });
+    store.markChapter(f, 0);
+    fb.work.chapters[0].parts.push({ text: 'From B.', recap: '', at: 2 });
+    tabB.markChapter(fb, 0);
+    const before = locksUsed;
+    const [okA, okB] = await Promise.all([store.saveChatStoreNow(), tabB.saveChatStoreNow()]);
+    assert.ok(locksUsed > before, 'saves take the lock');
+    assert.equal([okA, okB].filter(Boolean).length, 1, 'one saved, the other stopped');
+    const saved = JSON.stringify(fileJson(`stff-${id}-${f.id}-0.json`));
+    const loser = okA ? tabB : store;
+    assert.ok(loser.saveConflict(), 'the other one knows why');
+    assert.ok(saved.includes(okA ? 'From A.' : 'From B.'), 'the saved one is on the server');
+});
+
+await test('another device writing the same file right after: seen when the write is read back', async () => {
+    freshSettings();
+    const st = await freshChat('chat-readback');
+    const f = ficWithText('Read back');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const id = pointer().store;
+    const chapterFile = `stff-${id}-${f.id}-0.json`;
+    f.work.chapters[0].parts.push({ text: 'Mine.', recap: '', at: 3 });
+    store.markChapter(f, 0);
+    server.afterUpload = (name) => {
+        if (name !== chapterFile) return;
+        server.afterUpload = null;
+        server.files.set(name, JSON.stringify({ format: 'st-fanfic-chapter', chapter: { parts: [{ text: 'Theirs.', recap: '', at: 4 }], done: false, comments: [] } }));
+    };
+    try {
+        assert.equal(await store.saveChatStoreNow(), false);
+        assert.ok(store.saveConflict());
+        assert.ok(sessionCopies('chat-readback').some(x => JSON.stringify(x.data).includes('Mine.')), 'this version is kept on this device');
+    } finally {
+        server.afterUpload = null;
+    }
+});
+
+await test('editing one field keeps the others whole, even past a limit set since', async () => {
+    freshSettings();
+    const st = await freshChat('chat-editkeep');
+    const f = ficWithText('Keep');
+    f.work.chapters[0].parts[0].text = 'x'.repeat(3200);
+    f.work.chapters[0].comments[0].body = 'c'.repeat(500);
+    f.title = 'A rather long title';
+    f.tags = ['one', 'two', 'three', 'four'];
+    st.lists.ao3 = [f];
+    settings().limits = { part: 100, recap: 50, comment: 20, field: 5, tags: 2 };
+    try {
+        const p = f.work.chapters[0].parts[0];
+        assert.equal(store.editPart(p, { text: p.text, recap: 'only the summary changed' }), '');
+        assert.equal(p.text.length, 3200, 'the text kept whole');
+        assert.equal(p.recap, 'only the summary changed');
+        const x = f.work.chapters[0].comments[0];
+        store.editComment(x, { author: 'New name', body: x.body });
+        assert.equal(x.body.length, 500, 'the comment kept whole');
+        assert.equal(x.author, 'New n', 'the changed field is cut');
+        store.editListing(f, { ...store.listingDraft(f), fandom: 'Changed' });
+        assert.equal(f.title, 'A rather long title');
+        assert.deepEqual(f.tags, ['one', 'two', 'three', 'four']);
+        assert.equal(f.fandom, 'Chang');
+    } finally {
+        settings().limits = {};
+    }
+});
+
+await test('a part cut to the length limit does not end the chapter, and its summary is of what was kept', async () => {
+    freshSettings();
+    await freshChat('chat-partlimit');
+    const f = store.normFic({ ...FIC, kind: 'oneshot' }, 'ao3', 'work', 'English', '');
+    store.getChatStore().lists.ao3 = [f];
+    const w = store.workOf(f);
+    w.brief = 'notes';
+    w.setup.chapterChars = 300;
+    w.setup.partChars = 300;
+    settings().limits = { part: 100 };
+    try {
+        server.requests = [];
+        server.replies = [`${'Long text. '.repeat(100)}\n<recap>Everything happened, including the ending.</recap>`];
+        await generate.workTask(f, 'part', '쓰는 중', (signal, same) => generate.writePart(f, 0, {}, signal, same));
+        const ch = f.work.chapters[0];
+        assert.equal(ch.parts[0].text.length, 100);
+        assert.equal(ch.done, false, 'not ended');
+        assert.equal(ch.parts[0].recap, '', 'the reply\'s summary is not kept');
+        assert.match(JSON.stringify(server.requests[0].messages), /about 100 characters/, 'asked for no more than the limit');
+    } finally {
+        settings().limits = {};
+        server.replies = [];
+    }
+});
+
+await test('a chapter missing while a branch is copied is found again later', async () => {
+    freshSettings();
+    const st = await freshChat('chat-branch-gap');
+    const f = ficWithText('Gap branch');
+    st.lists.ao3 = [f];
+    await store.saveChatStoreNow();
+    const meta = structuredClone(context.chatMetadata);
+    const mainStore = meta.st_fanfic.store;
+    const original = `stff-${mainStore}-${f.id}-0.json`;
+    const kept = server.files.get(original);
+    server.files.delete(original);   // out of reach while the branch is copied
+    server.chats = ['chat-branch-gap', 'chat-branch-gap2'];
+    const b = await freshChat('chat-branch-gap2', structuredClone(meta));
+    const branchStore = pointer().store;
+    assert.notEqual(branchStore, mainStore);
+    const bf = b.lists.ao3[0];
+    assert.equal(fileJson(bf.workFile).work.chapterFiles[0], original, 'the copy still names the original\'s file');
+    server.files.set(original, kept);   // back
+    await store.loadWork(bf);
+    assert.equal(bf.work.chapters[0].parts.length, 1, 'found');
+    bf.work.brief = 'changed in the branch';
+    assert.equal(await store.saveChatStoreNow(), true);
+    const head = fileJson(`stff-${branchStore}-${f.id}.json`);
+    assert.equal(head.work.chapterFiles[0], `stff-${branchStore}-${f.id}-0.json`, 'now under the branch\'s own name');
+    assert.ok(server.files.has(`stff-${branchStore}-${f.id}-0.json`));
+    assert.ok(server.files.has(original), 'the original\'s file untouched');
+    server.chats = null;
+});
+
+// ---- review of 0.8.2 ----------------------------------------------------------------------------------------------
+await test('with a small limit for one part the chapter is written in parts of that size and still ends', async () => {
+    assert.deepEqual(store.nextPart({ chapterChars: 300, partChars: 300 }, 0, 300, 100), { last: false, target: 100 });
+    assert.deepEqual(store.nextPart({ chapterChars: 300, partChars: 300 }, 200, 300, 100), { last: true, target: 100 });
+    assert.deepEqual(store.nextPart({ chapterChars: 300, partChars: 50 }, 0, 300, 0), { last: false, target: 50 }, 'no smallest size of its own');
+    freshSettings();
+    await freshChat('chat-smallparts');
+    const f = store.normFic({ ...FIC, kind: 'oneshot' }, 'ao3', 'work', 'English', '');
+    store.getChatStore().lists.ao3 = [f];
+    const w = store.workOf(f);
+    w.brief = 'notes';
+    w.setup.chapterChars = 300;
+    w.setup.partChars = 300;
+    settings().limits = { part: 100 };
+    try {
+        const ch = () => f.work.chapters[0];
+        for (let i = 0; i < 3; i++) {
+            server.replies = [`${'abcdefghij'.repeat(10)}\n<recap>part ${i}</recap>`];   // exactly 100 characters, ended properly
+            await generate.workTask(f, 'part', '쓰는 중', (signal, same) => generate.writePart(f, 0, {}, signal, same));
+            assert.equal(ch().done, i === 2, `after part ${i + 1}`);
+        }
+        assert.equal(ch().parts.length, 3);
+        assert.equal(ch().parts[2].recap, 'part 2', 'not cut: its summary kept');
+    } finally {
+        settings().limits = {};
+        server.replies = [];
+    }
 });
 
 // ---- report -----------------------------------------------------------------------------------------------------
