@@ -1,4 +1,195 @@
-/* Fanfic Feed — panel chrome follows the SillyTavern theme; each site page has its own look */
+/* =====================================================================
+   깡깡 팬픽션 (Fanfic Feed) — styles
+   Three screen themes on #stff_overlay (⚙ 설정 → 화면):
+     .stff-t-theme  follow the SillyTavern theme (window and site pages in its colours)
+     .stff-t-light  light (the sites' own look)
+     .stff-t-dark   night
+   Window colours are --s-*. Greys of the site pages are --g-* (their light-theme value is the grey itself; otherwise
+   a mix of the theme's text and page colours at the same lightness), dark coloured text --c-*, light tinted
+   backgrounds --t-*. The names are the light-theme colours they stand for.
+   ===================================================================== */
+
+.stff-overlay {
+    --s-bg: var(--SmartThemeBlurTintColor, #1e1e24);
+    --s-page: var(--SmartThemeBlurTintColor, #1e1e24);
+    --s-text: var(--SmartThemeBodyColor, #ddd);
+    --s-border: var(--SmartThemeBorderColor, #444);
+    --s-accent: var(--SmartThemeQuoteColor, #e18a24);
+    --s-input: var(--black30a, rgba(0, 0, 0, 0.3));
+    --s-input2: var(--black30a, rgba(0, 0, 0, 0.2));
+    --s-blur: var(--SmartThemeBlurStrength, 10px);
+    --c-0096fa: color-mix(in srgb, #0096fa 60%, var(--s-text));
+    --c-2bb673: color-mix(in srgb, #2bb673 60%, var(--s-text));
+    --c-3d7699: color-mix(in srgb, #3d7699 60%, var(--s-text));
+    --c-990000: color-mix(in srgb, #990000 60%, var(--s-text));
+    --c-cc0000: color-mix(in srgb, #cc0000 60%, var(--s-text));
+    --g-111111: color-mix(in srgb, var(--s-text) 93%, var(--s-page));
+    --g-1f1f1f: color-mix(in srgb, var(--s-text) 88%, var(--s-page));
+    --g-222222: color-mix(in srgb, var(--s-text) 87%, var(--s-page));
+    --g-262626: color-mix(in srgb, var(--s-text) 85%, var(--s-page));
+    --g-2a2a2a: color-mix(in srgb, var(--s-text) 84%, var(--s-page));
+    --g-333333: color-mix(in srgb, var(--s-text) 80%, var(--s-page));
+    --g-444444: color-mix(in srgb, var(--s-text) 73%, var(--s-page));
+    --g-474747: color-mix(in srgb, var(--s-text) 72%, var(--s-page));
+    --g-555555: color-mix(in srgb, var(--s-text) 67%, var(--s-page));
+    --g-5c5c5c: color-mix(in srgb, var(--s-text) 64%, var(--s-page));
+    --g-666666: color-mix(in srgb, var(--s-text) 60%, var(--s-page));
+    --g-777777: color-mix(in srgb, var(--s-text) 53%, var(--s-page));
+    --g-858585: color-mix(in srgb, var(--s-text) 48%, var(--s-page));
+    --g-888888: color-mix(in srgb, var(--s-text) 47%, var(--s-page));
+    --g-999999: color-mix(in srgb, var(--s-text) 40%, var(--s-page));
+    --g-aaaaaa: color-mix(in srgb, var(--s-text) 33%, var(--s-page));
+    --g-c4c4c4: color-mix(in srgb, var(--s-text) 23%, var(--s-page));
+    --g-cccccc: color-mix(in srgb, var(--s-text) 20%, var(--s-page));
+    --g-cfcfd6: color-mix(in srgb, var(--s-text) 17%, var(--s-page));
+    --g-d0d0d6: color-mix(in srgb, var(--s-text) 17%, var(--s-page));
+    --g-d8d8de: color-mix(in srgb, var(--s-text) 14%, var(--s-page));
+    --g-dddddd: color-mix(in srgb, var(--s-text) 13%, var(--s-page));
+    --g-e2e2e6: color-mix(in srgb, var(--s-text) 11%, var(--s-page));
+    --g-e6e6ea: color-mix(in srgb, var(--s-text) 9%, var(--s-page));
+    --g-eeeeee: color-mix(in srgb, var(--s-text) 7%, var(--s-page));
+    --g-f0f0f0: color-mix(in srgb, var(--s-text) 6%, var(--s-page));
+    --g-f0f1f3: color-mix(in srgb, var(--s-text) 5%, var(--s-page));
+    --g-f2f2f2: color-mix(in srgb, var(--s-text) 5%, var(--s-page));
+    --g-f2f2f4: color-mix(in srgb, var(--s-text) 5%, var(--s-page));
+    --g-f2f3f5: color-mix(in srgb, var(--s-text) 5%, var(--s-page));
+    --g-f4f2ff: color-mix(in srgb, var(--s-text) 3%, var(--s-page));
+    --g-f4f4f4: color-mix(in srgb, var(--s-text) 4%, var(--s-page));
+    --g-f4f5f7: color-mix(in srgb, var(--s-text) 4%, var(--s-page));
+    --g-f6f7f9: color-mix(in srgb, var(--s-text) 3%, var(--s-page));
+    --g-f7f7f9: color-mix(in srgb, var(--s-text) 3%, var(--s-page));
+    --g-f8f8fa: color-mix(in srgb, var(--s-text) 2%, var(--s-page));
+    --g-ffffff: color-mix(in srgb, var(--s-text) 0%, var(--s-page));
+    --g-k06: color-mix(in srgb, var(--s-text) 6%, transparent);
+    --g-k15: color-mix(in srgb, var(--s-text) 15%, transparent);
+    --t-ffc400a14: color-mix(in srgb, rgba(255, 196, 0, 0.14) 16%, var(--s-page));
+}
+
+.stff-overlay.stff-t-dark {
+    --s-bg: #17171a;
+    --s-page: #17171a;
+    --s-text: #e6e6ea;
+    --s-border: #303036;
+    --s-accent: #9575ff;
+    --s-input: #232328;
+    --s-input2: #1f1f23;
+    --s-blur: 0px;
+}
+
+.stff-overlay.stff-t-light {
+    --s-bg: #ffffff;
+    --s-page: #ffffff;
+    --s-text: #1f2328;
+    --s-border: #dfe1e5;
+    --s-accent: #7c4dff;
+    --s-input: #f3f4f6;
+    --s-input2: #f6f7f8;
+    --s-blur: 0px;
+    --c-0096fa: #0096fa;
+    --c-2bb673: #2bb673;
+    --c-3d7699: #3d7699;
+    --c-990000: #990000;
+    --c-cc0000: #cc0000;
+    --g-111111: #111111;
+    --g-1f1f1f: #1f1f1f;
+    --g-222222: #222222;
+    --g-262626: #262626;
+    --g-2a2a2a: #2a2a2a;
+    --g-333333: #333333;
+    --g-444444: #444444;
+    --g-474747: #474747;
+    --g-555555: #555555;
+    --g-5c5c5c: #5c5c5c;
+    --g-666666: #666666;
+    --g-777777: #777777;
+    --g-858585: #858585;
+    --g-888888: #888888;
+    --g-999999: #999999;
+    --g-aaaaaa: #aaaaaa;
+    --g-c4c4c4: #c4c4c4;
+    --g-cccccc: #cccccc;
+    --g-cfcfd6: #cfcfd6;
+    --g-d0d0d6: #d0d0d6;
+    --g-d8d8de: #d8d8de;
+    --g-dddddd: #dddddd;
+    --g-e2e2e6: #e2e2e6;
+    --g-e6e6ea: #e6e6ea;
+    --g-eeeeee: #eeeeee;
+    --g-f0f0f0: #f0f0f0;
+    --g-f0f1f3: #f0f1f3;
+    --g-f2f2f2: #f2f2f2;
+    --g-f2f2f4: #f2f2f4;
+    --g-f2f3f5: #f2f3f5;
+    --g-f4f2ff: #f4f2ff;
+    --g-f4f4f4: #f4f4f4;
+    --g-f4f5f7: #f4f5f7;
+    --g-f6f7f9: #f6f7f9;
+    --g-f7f7f9: #f7f7f9;
+    --g-f8f8fa: #f8f8fa;
+    --g-ffffff: #ffffff;
+    --g-k06: rgba(0, 0, 0, 0.06);
+    --g-k15: rgba(0, 0, 0, 0.15);
+    --t-ffc400a14: rgba(255, 196, 0, 0.14);
+}
+
+/* a site's accent as text: lighter where the page is dark */
+.stff-site-ao3, .stff-site-lofter, .stff-site-postype, .stff-site-pixiv, .stff-site-joara {
+    --stff-accent-text: color-mix(in srgb, var(--stff-accent) 60%, var(--s-text));
+}
+.stff-t-light .stff-site-ao3, .stff-t-light .stff-site-lofter, .stff-t-light .stff-site-postype, .stff-t-light .stff-site-pixiv, .stff-t-light .stff-site-joara {
+    --stff-accent-text: var(--stff-accent);
+}
+
+/* SillyTavern colours small print with the theme's text colour: here it is the colour of the text around it */
+.stff-overlay small {
+    color: inherit;
+}
+
+/* checkboxes drawn here (SillyTavern's take the theme's text colour as their fill, which can vanish on a light page) */
+.stff-overlay input[type="checkbox"] {
+    -webkit-appearance: none;
+    appearance: none;
+    color: inherit;
+    position: relative;
+    display: inline-grid;
+    place-content: center;
+    flex: 0 0 auto;
+    width: 1.05em;
+    height: 1.05em;
+    margin: 0;
+    border: 1.5px solid color-mix(in srgb, currentColor 55%, transparent);
+    border-radius: 3px;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    filter: none;
+    transform: none;
+    cursor: pointer;
+}
+.stff-overlay input[type="checkbox"]::before {
+    content: "";
+    width: 0.62em;
+    height: 0.62em;
+    transform: scale(0);
+    transition: transform 0.12s ease-in-out;
+    box-shadow: inset 1em 1em #fff;
+    clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+.stff-overlay input[type="checkbox"]:checked {
+    background: var(--s-accent);
+    border-color: var(--s-accent);
+}
+.stff-overlay input[type="checkbox"]:checked::before {
+    transform: scale(1);
+}
+.stff-overlay input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--s-accent);
+    outline-offset: 2px;
+}
+.stff-overlay input[type="checkbox"]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
 
 .stff-overlay {
     position: fixed;
@@ -25,13 +216,13 @@
     width: min(980px, 96vw);
     height: min(92vh, 1000px);
     height: min(92dvh, 1000px);
-    background: var(--SmartThemeBlurTintColor, #1e1e24);
-    color: var(--SmartThemeBodyColor, #ddd);
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    background: var(--s-bg);
+    color: var(--s-text);
+    border: 1px solid var(--s-border);
     border-radius: 12px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
     overflow: hidden;
-    backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+    backdrop-filter: blur(var(--s-blur));
 }
 
 .stff-overlay *,
@@ -50,7 +241,7 @@
     align-items: center;
     gap: 8px;
     padding: 8px 10px;
-    border-bottom: 1px solid var(--SmartThemeBorderColor, #444);
+    border-bottom: 1px solid var(--s-border);
 }
 
 .stff-brand {
@@ -79,9 +270,9 @@
 .stff-overlay .stff-site {
     font: inherit;
     font-size: 0.92em;
-    color: var(--SmartThemeBodyColor, #ddd);
-    background: var(--black30a, rgba(0, 0, 0, 0.3));
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    color: var(--s-text);
+    background: var(--s-input);
+    border: 1px solid var(--s-border);
     border-radius: 6px;
     padding: 5px 10px;
     cursor: pointer;
@@ -105,8 +296,8 @@
 
 .stff-overlay .stff-site.on,
 .stff-overlay .stff-primary {
-    background: var(--SmartThemeQuoteColor, #e18a24);
-    border-color: var(--SmartThemeQuoteColor, #e18a24);
+    background: var(--s-accent);
+    border-color: var(--s-accent);
     color: #fff;
 }
 
@@ -116,7 +307,7 @@
     flex-wrap: wrap;
     gap: 6px;
     padding: 6px 10px;
-    border-bottom: 1px solid var(--SmartThemeBorderColor, #444);
+    border-bottom: 1px solid var(--s-border);
     font-size: 0.95em;
 }
 
@@ -141,9 +332,9 @@
 .stff-overlay textarea {
     font: inherit;
     font-size: 0.95em;
-    color: var(--SmartThemeBodyColor, #ddd);
-    background: var(--black30a, rgba(0, 0, 0, 0.3));
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    color: var(--s-text);
+    background: var(--s-input);
+    border: 1px solid var(--s-border);
     border-radius: 6px;
     padding: 5px 8px;
     margin: 0;
@@ -152,8 +343,8 @@
 
 .stff-overlay select option,
 .stff-overlay select optgroup {
-    color: #222;
-    background: #fff;
+    color: var(--g-222222);
+    background: var(--g-ffffff);
 }
 
 .stff-body {
@@ -179,9 +370,9 @@
 }
 
 .stff-sec {
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border: 1px solid var(--s-border);
     border-radius: 8px;
-    background: var(--black30a, rgba(0, 0, 0, 0.2));
+    background: var(--s-input2);
 }
 
 .stff-sec > summary {
@@ -213,7 +404,7 @@
 }
 
 .stff-sec-body > select,
-.stff-sec-body > input,
+.stff-sec-body > input:not([type="checkbox"]),
 .stff-sec-body > textarea,
 .stff-wi > select,
 .stff-wi > input,
@@ -231,7 +422,7 @@
     gap: 6px;
 }
 
-.stff-row > input {
+.stff-row > input:not([type="checkbox"]) {
     flex: 1 1 160px;
 }
 
@@ -271,7 +462,7 @@
     max-height: 420px;
     overflow-y: auto;
     padding: 6px;
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border: 1px solid var(--s-border);
     border-radius: 6px;
 }
 
@@ -291,8 +482,8 @@
     font-size: 0.82em;
     opacity: 0.7;
     padding: 2px 0;
-    border-top: 1px dashed var(--SmartThemeBorderColor, #444);
-    border-bottom: 1px dashed var(--SmartThemeBorderColor, #444);
+    border-top: 1px dashed var(--s-border);
+    border-bottom: 1px dashed var(--s-border);
 }
 
 .stff-api-list {
@@ -306,7 +497,7 @@
     align-items: center;
     gap: 6px;
     padding: 5px 8px;
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border: 1px solid var(--s-border);
     border-radius: 6px;
 }
 
@@ -325,7 +516,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px;
-    border: 1px solid var(--SmartThemeQuoteColor, #e18a24);
+    border: 1px solid var(--s-accent);
     border-radius: 8px;
 }
 
@@ -343,7 +534,7 @@
 }
 
 .stff-wi-book {
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border: 1px solid var(--s-border);
     border-radius: 6px;
 }
 
@@ -365,7 +556,7 @@
     font-size: 0.75em;
     padding: 1px 6px;
     border-radius: 999px;
-    background: var(--SmartThemeQuoteColor, #e18a24);
+    background: var(--s-accent);
     color: #fff;
 }
 
@@ -409,15 +600,15 @@
     height: 26px;
     padding: 0 !important;
     border-radius: 50% !important;
-    background: rgba(0, 0, 0, 0.06) !important;
+    background: var(--g-k06) !important;
     border: none !important;
-    color: #888 !important;
+    color: var(--g-888888) !important;
     opacity: 0.55;
 }
 
 .stff-del:hover {
     opacity: 1;
-    color: #c00 !important;
+    color: var(--c-cc0000) !important;
 }
 
 .stff-tr {
@@ -434,8 +625,8 @@
 
 /* ---- AO3 ---------------------------------------------------------------------- */
 .stff-site-ao3 {
-    background: #fff;
-    color: #2a2a2a;
+    background: var(--g-ffffff);
+    color: var(--g-2a2a2a);
     font-family: "Lucida Grande", "Lucida Sans Unicode", "GNU Unifont", Verdana, Helvetica, sans-serif;
     font-size: 14px;
 }
@@ -481,13 +672,13 @@
     font-weight: 400;
     font-size: 20px;
     margin: 4px 0 12px;
-    color: #2a2a2a;
+    color: var(--g-2a2a2a);
 }
 
 .stff-site-ao3 a {
-    color: #900;
+    color: var(--c-990000);
     text-decoration: none;
-    border-bottom: 1px solid #ddd;
+    border-bottom: 1px solid var(--g-dddddd);
     cursor: default;
 }
 
@@ -500,11 +691,11 @@
 .stff-ao3-work {
     position: relative;
     list-style: none;
-    border: 1px solid #ddd;
+    border: 1px solid var(--g-dddddd);
     box-shadow: 1px 1px 3px #ccc;
     padding: 10px 12px;
     margin: 0 0 14px;
-    background: #fff;
+    background: var(--g-ffffff);
 }
 
 .stff-ao3-head {
@@ -535,22 +726,22 @@
     justify-content: center;
     font: bold 13px Georgia, serif;
     color: #fff;
-    border: 1px solid rgba(0, 0, 0, 0.15);
+    border: 1px solid var(--g-k15);
 }
 
 .stff-ao3-req .r-g { background: #77a170; }
 .stff-ao3-req .r-t { background: #e8d405; }
 .stff-ao3-req .r-m { background: #e87d0d; }
 .stff-ao3-req .r-e { background: #9c0000; }
-.stff-ao3-req .r-nr { background: #fff; }
+.stff-ao3-req .r-nr { background: var(--g-ffffff); }
 .stff-ao3-req .c-ff { background: #c7303a; }
 .stff-ao3-req .c-fm { background: #7b3fa0; }
 .stff-ao3-req .c-gen { background: #5f9e2d; }
 .stff-ao3-req .c-mm { background: #2b68b0; }
 .stff-ao3-req .c-multi { background: conic-gradient(#c7303a 0 25%, #7b3fa0 0 50%, #2b68b0 0 75%, #5f9e2d 0); }
-.stff-ao3-req .c-other { background: #333; }
-.stff-ao3-req .c-none { background: #fff; }
-.stff-ao3-req .w-none { background: #fff; }
+.stff-ao3-req .c-other { background: var(--g-333333); }
+.stff-ao3-req .c-none { background: var(--g-ffffff); }
+.stff-ao3-req .w-none { background: var(--g-ffffff); }
 .stff-ao3-req .w-unwarned { background: #e8a10c; }
 .stff-ao3-req .w-yes { background: #9c0000; }
 .stff-ao3-req .s-done { background: #5f9e2d; }
@@ -579,7 +770,7 @@
     top: 30px;
     margin: 0;
     font-size: 12px;
-    color: #555;
+    color: var(--g-555555);
 }
 
 .stff-ao3-tags {
@@ -626,7 +817,7 @@
 
 .stff-ao3-stats dt {
     font-weight: normal;
-    color: #555;
+    color: var(--g-555555);
 }
 
 .stff-ao3-stats dd {
@@ -635,8 +826,8 @@
 
 /* ---- LOFTER ---------------------------------------------------------------------- */
 .stff-site-lofter {
-    background: #f4f5f7;
-    color: #333;
+    background: var(--g-f4f5f7);
+    color: var(--g-333333);
     font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     font-size: 14px;
 }
@@ -646,14 +837,14 @@
     align-items: center;
     gap: 12px;
     padding: 10px 14px;
-    background: #fff;
-    border-bottom: 1px solid #eee;
+    background: var(--g-ffffff);
+    border-bottom: 1px solid var(--g-eeeeee);
 }
 
 .stff-lof-logo {
     font-weight: 800;
     letter-spacing: 1px;
-    color: #2bb673;
+    color: var(--c-2bb673);
     font-size: 18px;
 }
 
@@ -663,8 +854,8 @@
     flex: 1;
     padding: 6px 12px;
     border-radius: 999px;
-    background: #f0f1f3;
-    color: #888;
+    background: var(--g-f0f1f3);
+    color: var(--g-888888);
     font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -676,13 +867,13 @@
     align-items: baseline;
     gap: 10px;
     padding: 14px 14px 6px;
-    background: #fff;
+    background: var(--g-ffffff);
     font-size: 18px;
 }
 
 .stff-lof-taghead span {
     font-size: 12px;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-lof-tabs,
@@ -692,14 +883,14 @@
     display: flex;
     gap: 18px;
     padding: 8px 14px;
-    background: #fff;
-    border-bottom: 1px solid #eee;
-    color: #999;
+    background: var(--g-ffffff);
+    border-bottom: 1px solid var(--g-eeeeee);
+    color: var(--g-999999);
     font-size: 14px;
 }
 
 .stff-lof-tabs .on {
-    color: #333;
+    color: var(--g-333333);
     font-weight: bold;
     border-bottom: 2px solid #2bb673;
 }
@@ -713,7 +904,7 @@
 
 .stff-lof-card {
     position: relative;
-    background: #fff;
+    background: var(--g-ffffff);
     border-radius: 10px;
     padding: 12px 14px;
 }
@@ -745,7 +936,7 @@
 .stff-lof-time {
     margin-left: auto;
     font-size: 12px;
-    color: #aaa;
+    color: var(--g-aaaaaa);
 }
 
 .stff-lof-title {
@@ -755,7 +946,7 @@
 }
 
 .stff-lof-text {
-    color: #555;
+    color: var(--g-555555);
     line-height: 1.7;
     display: -webkit-box;
     -webkit-line-clamp: 5;
@@ -771,15 +962,15 @@
 .stff-lof-coll {
     margin-top: 8px;
     padding: 6px 10px;
-    background: #f6f7f9;
+    background: var(--g-f6f7f9);
     border-radius: 6px;
     font-size: 12px;
-    color: #666;
+    color: var(--g-666666);
 }
 
 .stff-lof-coll span {
     float: right;
-    color: #2bb673;
+    color: var(--c-2bb673);
 }
 
 .stff-lof-tags,
@@ -794,8 +985,8 @@
 }
 
 .stff-lof-tags span {
-    background: #f2f3f5;
-    color: #666;
+    background: var(--g-f2f3f5);
+    color: var(--g-666666);
     padding: 2px 8px;
     border-radius: 4px;
 }
@@ -805,7 +996,7 @@
     justify-content: space-between;
     margin-top: 10px;
     font-size: 12px;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-lof-icons i {
@@ -814,8 +1005,8 @@
 
 /* ---- Postype ---------------------------------------------------------------------- */
 .stff-site-postype {
-    background: #fff;
-    color: #222;
+    background: var(--g-ffffff);
+    color: var(--g-222222);
     font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
     font-size: 14px;
 }
@@ -825,7 +1016,7 @@
     align-items: center;
     gap: 12px;
     padding: 10px 14px;
-    border-bottom: 1px solid #f0f0f0;
+    border-bottom: 1px solid var(--g-f0f0f0);
 }
 
 .stff-pt-logo {
@@ -836,9 +1027,9 @@
 }
 
 .stff-pt-tabs .on {
-    color: #222;
+    color: var(--g-222222);
     font-weight: bold;
-    border-bottom: 2px solid #222;
+    border-bottom: 2px solid var(--g-222222);
 }
 
 .stff-pt-count {
@@ -856,7 +1047,7 @@
     display: flex;
     gap: 14px;
     padding: 16px 36px 16px 0;
-    border-bottom: 1px solid #f0f0f0;
+    border-bottom: 1px solid var(--g-f0f0f0);
 }
 
 .stff-pt-body {
@@ -888,7 +1079,7 @@
 }
 
 .stff-pt-sub {
-    color: #777;
+    color: var(--g-777777);
     margin-top: 4px;
     line-height: 1.55;
     display: -webkit-box;
@@ -906,7 +1097,7 @@
     margin-top: 8px;
     padding: 6px 10px;
     border-radius: 6px;
-    background: #f4f2ff;
+    background: var(--g-f4f2ff);
     color: #5b4cf0;
     font-size: 12px;
 }
@@ -922,14 +1113,14 @@
     gap: 4px 12px;
     margin-top: 8px;
     font-size: 12px;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-pt-ch {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    color: #555;
+    color: var(--g-555555);
 }
 
 .stff-pt-chav {
@@ -955,8 +1146,8 @@
 
 /* ---- pixiv ---------------------------------------------------------------------- */
 .stff-site-pixiv {
-    background: #fff;
-    color: #1f1f1f;
+    background: var(--g-ffffff);
+    color: var(--g-1f1f1f);
     font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, "Noto Sans JP", sans-serif;
     font-size: 14px;
 }
@@ -970,17 +1161,17 @@
 
 .stff-px-logo {
     font-weight: 800;
-    color: #0096fa;
+    color: var(--c-0096fa);
     font-size: 22px;
     letter-spacing: -0.5px;
 }
 
 .stff-px-tabs {
-    border-bottom: 1px solid #f0f0f0;
+    border-bottom: 1px solid var(--g-f0f0f0);
 }
 
 .stff-px-tabs .on {
-    color: #1f1f1f;
+    color: var(--g-1f1f1f);
     font-weight: bold;
     border-bottom: 2px solid #0096fa;
 }
@@ -991,7 +1182,7 @@
 }
 
 .stff-px-head span {
-    color: #858585;
+    color: var(--g-858585);
     font-size: 13px;
     margin-left: 6px;
 }
@@ -1005,7 +1196,7 @@
     display: flex;
     gap: 16px;
     padding: 16px 36px 16px 0;
-    border-bottom: 1px solid #f0f0f0;
+    border-bottom: 1px solid var(--g-f0f0f0);
 }
 
 .stff-px-cover {
@@ -1056,7 +1247,7 @@
 
 .stff-px-series {
     font-size: 12px;
-    color: #858585;
+    color: var(--g-858585);
     margin-bottom: 4px;
 }
 
@@ -1072,7 +1263,7 @@
     gap: 6px;
     margin-top: 6px;
     font-size: 13px;
-    color: #5c5c5c;
+    color: var(--g-5c5c5c);
 }
 
 .stff-px-av {
@@ -1084,16 +1275,16 @@
 .stff-px-len {
     margin-top: 6px;
     font-size: 12px;
-    color: #858585;
+    color: var(--g-858585);
 }
 
 .stff-px-tags span {
-    color: #3d7699;
+    color: var(--c-3d7699);
 }
 
 .stff-px-caption {
     margin-top: 8px;
-    color: #474747;
+    color: var(--g-474747);
     font-size: 13px;
     line-height: 1.6;
     display: -webkit-box;
@@ -1114,7 +1305,7 @@
     gap: 4px 14px;
     margin-top: 8px;
     font-size: 12px;
-    color: #858585;
+    color: var(--g-858585);
 }
 
 .stff-px-stats .fa-heart {
@@ -1128,8 +1319,8 @@
 /* ---- Joara (mobile search result look) --------------------------------------- */
 .stff-site-joara {
     --stff-accent: #3a6ff0;
-    background: #fff;
-    color: #222;
+    background: var(--g-ffffff);
+    color: var(--g-222222);
     font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
     font-size: 14px;
 }
@@ -1140,7 +1331,7 @@
     gap: 16px;
     padding: 14px 16px;
     font-size: 18px;
-    color: #222;
+    color: var(--g-222222);
 }
 
 .stff-jr-q {
@@ -1156,7 +1347,7 @@
     gap: 8px;
     padding: 4px 14px 12px;
     border-bottom: none;
-    background: #fff;
+    background: var(--g-ffffff);
     overflow-x: auto;
     scrollbar-width: none;
 }
@@ -1165,20 +1356,20 @@
     flex: none;
     padding: 7px 16px;
     border-radius: 999px;
-    background: #f2f2f2;
-    color: #888;
+    background: var(--g-f2f2f2);
+    color: var(--g-888888);
     font-size: 14px;
     border: 1.5px solid transparent;
 }
 
 .stff-jr-tabs .on {
-    background: #fff;
-    color: #111;
-    border-color: #111;
+    background: var(--g-ffffff);
+    color: var(--g-111111);
+    border-color: var(--g-111111);
 }
 
 .stff-jr-tabs .on b {
-    color: var(--stff-accent);
+    color: var(--stff-accent-text, var(--stff-accent));
     font-weight: 600;
 }
 
@@ -1249,14 +1440,14 @@
     margin-top: 8px;
     padding: 8px 10px;
     border-radius: 6px;
-    background: #f4f4f4;
+    background: var(--g-f4f4f4);
     font-size: 13px;
     font-weight: 600;
-    color: #333;
+    color: var(--g-333333);
 }
 
 .stff-jr-vote i {
-    color: #ccc;
+    color: var(--g-cccccc);
 }
 
 .stff-jr-info {
@@ -1266,7 +1457,7 @@
 
 .stff-jr-meta {
     font-size: 13px;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-jr-title {
@@ -1274,18 +1465,18 @@
     font-size: 16px;
     font-weight: 700;
     line-height: 1.4;
-    color: #222;
+    color: var(--g-222222);
 }
 
 .stff-jr-author {
     margin-top: 4px;
     font-size: 13px;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-jr-intro {
     margin-top: 8px;
-    color: #888;
+    color: var(--g-888888);
     font-size: 13px;
     line-height: 1.6;
     display: -webkit-box;
@@ -1305,11 +1496,11 @@
     gap: 4px 12px;
     margin-top: 10px;
     font-size: 12px;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-jr-stats i {
-    color: #c4c4c4;
+    color: var(--g-c4c4c4);
 }
 
 .stff-jr-chips,
@@ -1323,13 +1514,13 @@
 .stff-jr-chips span {
     padding: 5px 12px;
     border-radius: 999px;
-    background: #f2f2f2;
-    color: #555;
+    background: var(--g-f2f2f2);
+    color: var(--g-555555);
     font-size: 12px;
 }
 
 .stff-jr-tags span {
-    color: #aaa;
+    color: var(--g-aaaaaa);
     font-size: 12px;
 }
 
@@ -1381,14 +1572,14 @@
     height: 34px;
     padding: 0 8px;
     border-radius: 6px;
-    border: 1px solid #ddd;
-    background: #fff;
-    color: #444;
+    border: 1px solid var(--g-dddddd);
+    background: var(--g-ffffff);
+    color: var(--g-444444);
 }
 
 .stff-page .stff-pager button.on {
     background: var(--stff-accent, #444);
-    border-color: var(--stff-accent, #444);
+    border-color: var(--stff-accent-text, #444);
     color: #fff;
 }
 
@@ -1422,10 +1613,10 @@
 }
 
 .stff-wsec {
-    border: 1px solid #e2e2e6;
+    border: 1px solid var(--g-e2e2e6);
     border-radius: 10px;
-    background: #f8f8fa;
-    color: #333;
+    background: var(--g-f8f8fa);
+    color: var(--g-333333);
     font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
     font-size: 14px;
 }
@@ -1456,19 +1647,19 @@
     flex-direction: column;
     gap: 4px;
     font-size: 13px;
-    color: #555;
+    color: var(--g-555555);
 }
 
 .stff-wlabel small {
-    color: #999;
+    color: var(--g-999999);
 }
 
-.stff-overlay .stff-page input,
+.stff-overlay .stff-page input:not([type="checkbox"]):not([type="radio"]),
 .stff-overlay .stff-page select,
 .stff-overlay .stff-page textarea {
-    color: #222;
-    background: #fff;
-    border: 1px solid #d0d0d6;
+    color: var(--g-222222);
+    background: var(--g-ffffff);
+    border: 1px solid var(--g-d0d0d6);
     border-radius: 6px;
     padding: 6px 8px;
     font: inherit;
@@ -1477,14 +1668,14 @@
 }
 
 .stff-overlay .stff-page select option {
-    color: #222;
-    background: #fff;
+    color: var(--g-222222);
+    background: var(--g-ffffff);
 }
 
 .stff-whint {
     margin: 0;
     font-size: 12.5px;
-    color: #888;
+    color: var(--g-888888);
     line-height: 1.5;
 }
 
@@ -1496,9 +1687,9 @@
 }
 
 .stff-overlay .stff-page button.stff-btn {
-    background: #fff;
-    color: #333;
-    border: 1px solid #cfcfd6;
+    background: var(--g-ffffff);
+    color: var(--g-333333);
+    border: 1px solid var(--g-cfcfd6);
     border-radius: 6px;
     padding: 6px 12px;
     font-size: 13px;
@@ -1506,7 +1697,7 @@
 
 .stff-overlay .stff-page button.stff-btn.primary {
     background: var(--stff-accent, #444);
-    border-color: var(--stff-accent, #444);
+    border-color: var(--stff-accent-text, #444);
     color: #fff;
 }
 
@@ -1516,8 +1707,8 @@
     gap: 4px;
     padding: 8px;
     border-radius: 8px;
-    background: #fff;
-    border: 1px solid #e6e6ea;
+    background: var(--g-ffffff);
+    border: 1px solid var(--g-e6e6ea);
 }
 
 .stff-orow-head {
@@ -1530,7 +1721,7 @@
 .stff-orow-head b {
     flex: none;
     font-size: 13px;
-    color: var(--stff-accent, #444);
+    color: var(--stff-accent-text, #444);
 }
 
 .stff-overlay .stff-page .stff-orow-head input {
@@ -1541,7 +1732,7 @@
 
 .stff-orow-head small {
     width: 100%;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-chapnav {
@@ -1554,33 +1745,33 @@
 
 .stff-overlay .stff-page .stff-chapnav button {
     flex: none;
-    background: #fff;
-    color: #555;
-    border: 1px solid #d8d8de;
+    background: var(--g-ffffff);
+    color: var(--g-555555);
+    border: 1px solid var(--g-d8d8de);
     border-radius: 999px;
     padding: 5px 12px;
     font-size: 13px;
 }
 
 .stff-overlay .stff-page .stff-chapnav button.part {
-    border-color: var(--stff-accent, #888);
-    color: var(--stff-accent, #555);
+    border-color: var(--stff-accent-text, #888);
+    color: var(--stff-accent-text, #555);
 }
 
 .stff-overlay .stff-page .stff-chapnav button.done {
-    background: #f2f2f4;
+    background: var(--g-f2f2f4);
 }
 
 .stff-overlay .stff-page .stff-chapnav button.on {
     background: var(--stff-accent, #444);
-    border-color: var(--stff-accent, #444);
+    border-color: var(--stff-accent-text, #444);
     color: #fff;
 }
 
 .stff-wchapter {
     margin: 6px 14px 0;
     padding: 16px 18px;
-    border-top: 1px solid #eee;
+    border-top: 1px solid var(--g-eeeeee);
 }
 
 .stff-chap-title {
@@ -1594,7 +1785,7 @@
 .stff-wtext {
     font-size: 15.5px;
     line-height: 1.9;
-    color: #262626;
+    color: var(--g-262626);
 }
 
 .stff-wtext p {
@@ -1609,7 +1800,7 @@
 .stff-site-ao3 .stff-chap-title {
     font-family: Georgia, serif;
     font-weight: normal;
-    color: #900;
+    color: var(--c-990000);
 }
 
 .stff-site-pixiv .stff-wtext {
@@ -1617,32 +1808,32 @@
 }
 
 .stff-wempty {
-    color: #aaa;
+    color: var(--g-aaaaaa);
     text-align: center;
 }
 
 .stff-wbusy {
     padding: 10px 0;
-    color: var(--stff-accent, #666);
+    color: var(--stff-accent-text, #666);
     font-size: 14px;
 }
 
 .stff-wctl {
     margin-top: 12px;
     padding-top: 12px;
-    border-top: 1px dashed #e2e2e6;
+    border-top: 1px dashed var(--g-e2e2e6);
 }
 
 .stff-wcount {
     margin-right: auto;
     font-size: 13px;
-    color: #888;
+    color: var(--g-888888);
 }
 
 .stff-wcomments {
     margin: 10px 14px 0;
     padding: 14px 18px;
-    border-top: 1px solid #eee;
+    border-top: 1px solid var(--g-eeeeee);
 }
 
 .stff-wcomments h4 {
@@ -1651,7 +1842,7 @@
 }
 
 .stff-wcomments h4 span {
-    color: var(--stff-accent, #666);
+    color: var(--stff-accent-text, #666);
 }
 
 .stff-cmt-list,
@@ -1663,13 +1854,13 @@
 
 .stff-cmt {
     padding: 10px 0;
-    border-bottom: 1px solid #f0f0f0;
+    border-bottom: 1px solid var(--g-f0f0f0);
 }
 
 .stff-cmt-replies .stff-cmt {
     margin-left: 18px;
     padding-left: 10px;
-    border-left: 2px solid #eee;
+    border-left: 2px solid var(--g-eeeeee);
     border-bottom: none;
 }
 
@@ -1697,7 +1888,7 @@
 
 .stff-cmt-time {
     margin-left: auto;
-    color: #aaa;
+    color: var(--g-aaaaaa);
     font-size: 12px;
 }
 
@@ -1705,11 +1896,11 @@
     margin-top: 5px;
     font-size: 14px;
     line-height: 1.6;
-    color: #333;
+    color: var(--g-333333);
 }
 
 .stff-cmt-none {
-    color: #aaa;
+    color: var(--g-aaaaaa);
     font-size: 13px;
 }
 
@@ -1733,12 +1924,12 @@
 .stff-pr-use {
     padding: 8px 10px;
     border-radius: 6px;
-    border: 1px solid var(--SmartThemeQuoteColor, #e18a24);
+    border: 1px solid var(--s-accent);
     font-size: 0.88em;
 }
 
 .stff-psaves {
-    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border: 1px solid var(--s-border);
     border-radius: 6px;
     padding: 6px 10px;
 }
@@ -1752,11 +1943,11 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px 0;
-    border-top: 1px solid var(--SmartThemeBorderColor, #444);
+    border-top: 1px solid var(--s-border);
 }
 
 .stff-psave.on {
-    border-left: 3px solid var(--SmartThemeQuoteColor, #e18a24);
+    border-left: 3px solid var(--s-accent);
     padding-left: 8px;
 }
 
@@ -1853,8 +2044,8 @@
 }
 
 .stff-overlay .stff-bar button.on {
-    background: var(--SmartThemeQuoteColor, #e18a24);
-    border-color: var(--SmartThemeQuoteColor, #e18a24);
+    background: var(--s-accent);
+    border-color: var(--s-accent);
     color: #fff;
 }
 
@@ -1871,7 +2062,7 @@
     padding: 8px 10px;
     border: 1px solid #d9a400;
     border-radius: 8px;
-    background: rgba(255, 196, 0, 0.14);
+    background: var(--t-ffc400a14);
     font-size: 0.92em;
 }
 
@@ -1882,7 +2073,7 @@
 .stff-chap-gap {
     flex: none;
     align-self: center;
-    color: #999;
+    color: var(--g-999999);
 }
 
 .stff-chap-jump {
@@ -1891,15 +2082,15 @@
     align-items: center;
     gap: 4px;
     font-size: 13px;
-    color: #666;
+    color: var(--g-666666);
     white-space: nowrap;
 }
 
 .stff-overlay .stff-page .stff-chap-jump input[type="number"] {
     width: 5.5em;
-    color: #333;
-    background: #fff;
-    border-color: #d8d8de;
+    color: var(--g-333333);
+    background: var(--g-ffffff);
+    border-color: var(--g-d8d8de);
 }
 
 .stff-rawtext {
@@ -1920,7 +2111,7 @@
 .stff-overlay textarea:focus-visible,
 .stff-overlay summary:focus-visible,
 .stff-overlay [data-open]:focus-visible {
-    outline: 2px solid var(--SmartThemeQuoteColor, #e18a24);
+    outline: 2px solid var(--s-accent);
     outline-offset: 2px;
 }
 
@@ -1941,9 +2132,9 @@
     height: 26px;
     padding: 0 !important;
     border-radius: 50% !important;
-    background: rgba(0, 0, 0, 0.06) !important;
+    background: var(--g-k06) !important;
     border: none !important;
-    color: #888 !important;
+    color: var(--g-888888) !important;
     opacity: 0.55;
     cursor: pointer;
 }
@@ -1955,7 +2146,7 @@
 .stff-editfic:hover,
 .stff-editfic:focus-visible {
     opacity: 1;
-    color: #333 !important;
+    color: var(--g-333333) !important;
 }
 
 .stff-part {
@@ -1972,7 +2163,7 @@
 .stff-overlay .stff-page .stff-cmt-tools button {
     background: transparent;
     border: none;
-    color: #999;
+    color: var(--g-999999);
     font-size: 12px;
     padding: 2px 6px;
     cursor: pointer;
@@ -1983,7 +2174,7 @@
 .stff-overlay .stff-page .stff-cmt-tools button:hover,
 .stff-overlay .stff-page button.stff-edit-btn:focus-visible,
 .stff-overlay .stff-page .stff-cmt-tools button:focus-visible {
-    color: #333;
+    color: var(--g-333333);
     opacity: 1;
 }
 
@@ -2005,9 +2196,9 @@
     gap: 8px;
     margin: 8px 0 14px;
     padding: 10px;
-    border: 1px solid #d8d8de;
+    border: 1px solid var(--g-d8d8de);
     border-radius: 8px;
-    background: #f7f7f9;
+    background: var(--g-f7f7f9);
 }
 
 .stff-editor textarea {
@@ -2029,7 +2220,7 @@
     align-items: center;
     gap: 6px;
     font-size: 12.5px;
-    color: #666;
+    color: var(--g-666666);
 }
 
 .stff-overlay .stff-page .stff-orow-chars input[type="number"] {
@@ -2042,10 +2233,10 @@
     gap: 6px;
     margin-top: 6px;
     font-size: 13.5px;
-    color: #333;
+    color: var(--g-333333);
     cursor: pointer;
 }
 
 .stff-overlay .stff-page .stff-wcheck input[type="checkbox"] {
-    width: auto;
+    width: 1.05em;
 }

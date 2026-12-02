@@ -1,5 +1,5 @@
 // Settings view, prompt editor, world info picker and the API form
-import { DEFAULT_PROMPTS, LANGUAGES, PROMPT_LABELS } from './config.js';
+import { DEFAULT_PROMPTS, LANGUAGES, LIMIT_DEFAULTS, PROMPT_LABELS } from './config.js';
 import { $id, chatKey, ctx, esc, getSettings, hasChat, limitOf, maxAttr, randomId, saveSettings, truncate } from './core.js';
 import { apiModelCache, hooks, secOpen, ui } from './state.js';
 import {
@@ -170,23 +170,54 @@ function promptModeHtml() {
         ${presetPart}`;
 }
 
+/** 화면: the screen theme. */
+function screenHtml() {
+    const s = getSettings();
+    const opt = (v, label) => `<option value="${v}" ${(s.theme || 'theme') === v ? 'selected' : ''}>${label}</option>`;
+    return `<label>화면 테마</label>
+        <select data-set="theme">
+            ${opt('theme', '테마 따라가기 (실리태번 테마 색)')}
+            ${opt('light', '라이트')}
+            ${opt('dark', '나이트')}
+        </select>
+        <p class="stff-hint">테마 따라가기는 창과 사이트 화면을 실리태번 테마 색으로 보여 줘요. 라이트는 각 사이트의 원래 밝은 모습, 나이트는 어두운 화면이에요. 사이트의 상징 색(AO3 빨강, pixiv 파랑 등)은 어느 테마에서나 그대로예요.</p>`;
+}
+
 /** 길이 제한: how long what is made or typed may be (0 = no limit), and how long the canon brief is asked to be. */
 function limitsHtml() {
     const s = getSettings();
-    const row = (key, label, hint = '') => `<label>${label}${hint ? ` <small>${hint}</small>` : ''}</label>
+    const row = (key, label, hint = '') => `<label>${label} <small>${hint ? `${hint} · ` : ''}처음 값 ${LIMIT_DEFAULTS[key].toLocaleString()}</small></label>
         <input type="number" min="0" step="1" data-limit="${key}" value="${limitOf(key)}">`;
-    return `<p class="stff-hint">모두 <b>0 = 제한 없음</b>이에요. 정해 두면 새로 만들거나 직접 고칠 때 그보다 긴 글은 잘리고, 입력 칸에도 그만큼만 적을 수 있어요. 이미 저장된 글이나 JSON으로 가져온 작품은 자르지 않아요.</p>
-        <label>원작 자료 요약 분량 <small>AI에게 이 글자 수 안으로 써 달라고 해요 · 0 = 분량을 정하지 않음</small></label>
+    const group = (title) => `<p class="stff-hint"><b>${title}</b></p>`;
+    return `<p class="stff-hint"><b>0이면 제한 없음</b>이에요. 정해 두면 새로 만들거나 직접 고칠 때 그보다 긴 글은 잘리고, 입력 칸에도 그만큼만 적을 수 있어요. 이미 저장된 글이나 JSON으로 가져온 작품은 자르지 않아요. 처음 값은 예전부터 쓰던 제한이에요.</p>
+        <label>원작 자료 요약 분량 <small>AI에게 이 글자 수 안으로 써 달라고 해요 · 0 = 분량을 정하지 않음 · 처음 값 3,000</small></label>
         <input type="number" min="0" step="500" data-set="briefChars" value="${esc(s.briefChars)}">
-        ${row('field', '이름·제목 한 칸 (글자)', '작품 제목·작가·원작·시리즈·장르, 태그·관계·등장인물 하나, 화 제목, 댓글 작성자')}
-        ${row('summary', '작품 소개 (글자)')}
-        ${row('tags', '태그·관계·등장인물 개수', '작품 하나에 각각 이만큼까지')}
-        ${row('brief', '원작 자료 요약 (글자)', '직접 적거나 AI가 만든 요약을 보관할 최대 길이')}
-        ${row('plot', '대략적인 전개 (글자)')}
-        ${row('plan', '개요의 화별 계획 (글자)')}
-        ${row('part', '본문 한 부분 (글자)', '번역 포함')}
-        ${row('recap', '이어 쓰기용 요약 (글자)')}
-        ${row('comment', '댓글 하나 (글자)', '번역 포함')}`;
+        ${group('작품 정보 (글자 수·개수)')}
+        ${row('title', '작품 제목', '번역 포함')}
+        ${row('author', '작가·댓글 작성자 이름')}
+        ${row('fandom', '원작·시리즈')}
+        ${row('genre', '장르')}
+        ${row('tag', '태그·관계 하나', '번역 포함')}
+        ${row('character', '등장인물 하나')}
+        ${row('tags', '태그 개수')}
+        ${row('relationships', '관계 개수')}
+        ${row('characters', '등장인물 개수')}
+        ${row('summary', '작품 소개', '번역 포함')}
+        ${group('본문·개요 (글자 수)')}
+        ${row('brief', '원작 자료 요약', '직접 적거나 AI가 만든 요약을 보관할 최대 길이')}
+        ${row('plot', '대략적인 전개')}
+        ${row('chapterTitle', '화 제목', '번역 포함')}
+        ${row('plan', '개요의 화별 계획')}
+        ${row('part', '본문 한 부분')}
+        ${row('partTr', '본문 한 부분의 번역')}
+        ${row('recap', '이어 쓰기용 요약')}
+        ${group('댓글 (글자 수)')}
+        ${row('comment', '댓글 하나', '번역 포함')}
+        ${group('AI에게 보내는 캐릭터 카드·페르소나 (글자 수)')}
+        ${row('cardDesc', '카드 설명')}
+        ${row('cardPersonality', '카드 성격')}
+        ${row('cardScenario', '카드 시나리오')}
+        ${row('cardPersona', '페르소나 설명')}`;
 }
 
 function genRulesHtml() {
@@ -308,7 +339,8 @@ export async function renderSettings() {
         </div>`).join('') : '<p class="stff-hint">아직 없어요. 실리태번 연결 프로필을 고르거나 여기서 추가하세요.</p>'}</div>
         ${ui.apiEdit ? apiFormHtml() : '<button data-act="af-new"><i class="fa-solid fa-plus"></i> API 추가</button>'}
         <label>최대 응답 토큰 <small>본문은 한 번에 쓸 분량에 맞춰 필요하면 더 늘려요</small></label>
-        <input type="number" min="256" max="200000" step="256" data-set="maxTokens" value="${esc(s.maxTokens)}">`;
+        <input type="number" min="256" max="200000" step="256" data-set="maxTokens" value="${esc(s.maxTokens)}">
+        <label class="stff-check"><input type="checkbox" data-set="minReasoning" ${s.minReasoning ? 'checked' : ''}><span>추론 최소화 <small>(생각하는 모델이 추론을 최소로 — 연결 프로필·직접 추가한 API는 추론 강도를 최소로 보내고, 메인 API는 지시문만 붙어요. 목록·본문·댓글·번역 등 모든 요청에 들어가요. 빨라지고 토큰이 줄지만 글 품질이 조금 떨어질 수 있어요)</small></span></label>`;
 
     const langHtml = `
         <label>생성 언어</label>
@@ -334,13 +366,12 @@ export async function renderSettings() {
         <label>메시지 하나에서 읽을 최대 글자 수 <small>0 = 자르지 않음</small></label>
         <input type="number" min="0" step="100" data-set="storyMsgChars" value="${esc(s.storyMsgChars)}">
         <label class="stff-check"><input type="checkbox" data-set="includeCard" ${s.includeCard ? 'checked' : ''}><span>캐릭터 카드·페르소나 설명 넣기</span></label>
-        <label>카드·페르소나 칸마다 최대 글자 수 <small>0 = 자르지 않음 (설명·성격·시나리오·페르소나 각각)</small></label>
-        <input type="number" min="0" step="100" data-limit="card" value="${limitOf('card')}">
+        <p class="stff-hint">카드·페르소나는 칸마다 "길이 제한"에 정한 길이까지 넣어요.</p>
         <label class="stff-check"><input type="checkbox" data-set="excludeSkipNarrator" ${s.excludeSkipNarrator ? 'checked' : ''}><span>내레이터(/sys) 메시지 빼기</span></label>
         <label>메시지에서 빼는 태그 <small>쉼표로 구분, 태그와 안의 내용이 통째로 빠져요</small></label>
         <textarea data-set="excludeTags" rows="3">${esc(s.excludeTags)}</textarea>
         <label>작품 모드에서 쓰는 작품 제목 <small>이 채팅 · 비워 두면 처음 만들 때 정해져요</small></label>
-        <input type="text" id="stff_s_fandom" ${maxAttr('field')} ${st ? '' : 'disabled'} placeholder="${st ? '예: 별의 노래' : '채팅을 열어 주세요'}" value="${esc(st?.fandom ?? '')}">`;
+        <input type="text" id="stff_s_fandom" ${maxAttr('fandom')} ${st ? '' : 'disabled'} placeholder="${st ? '예: 별의 노래' : '채팅을 열어 주세요'}" value="${esc(st?.fandom ?? '')}">`;
 
     const memHtml = `
         <label class="stff-check"><input type="checkbox" data-set="extMemory" ${s.extMemory ? 'checked' : ''}><span>다른 확장의 기억·요약 넣기 (Memoria, Horae 등)</span></label>
@@ -370,6 +401,7 @@ export async function renderSettings() {
 
     const top = body.scrollTop;
     body.innerHTML = `<div class="stff-settings">
+        ${section('screen', '<i class="fa-solid fa-display"></i> 화면', screenHtml())}
         ${section('conn', '<i class="fa-solid fa-plug"></i> 연결', connHtml)}
         ${section('lang', '<i class="fa-solid fa-language"></i> 언어·번역', langHtml)}
         ${section('pmode', '<i class="fa-solid fa-sliders"></i> 프롬프트 방식', promptModeHtml())}

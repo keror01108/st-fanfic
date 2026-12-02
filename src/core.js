@@ -1,5 +1,5 @@
 // Basics shared by every module: SillyTavern context, escaping, settings, chat id, languages
-import { defaultSettings, MODES, MODULE, SITES } from './config.js';
+import { defaultSettings, LIMIT_DEFAULTS, MODES, MODULE, SITES } from './config.js';
 
 // ---------------------------------------------------------------------------
 // Basics
@@ -18,9 +18,31 @@ export function truncate(text, n) {
     return Array.from(text.slice(0, n + 1)).slice(0, n).join('') + '…';
 }
 
-/** The user's length limit of one kind of text (⚙ 설정 → 길이 제한). 0 = no limit. */
+/**
+ * Limits the user set in 0.8.x, where one setting stood for several kinds of text: each kind gets the value of the
+ * setting it fell under (0, no limit, included), unless it has one of its own already. "field" and "card" exist only
+ * in 0.8.x and are always moved. "tags" and "part" name one kind each since 0.9: they are only spread to the other
+ * kinds when the settings were saved before 0.9 (no screen theme in them).
+ */
+const OLD_LIMITS = {
+    field: ['title', 'author', 'fandom', 'genre', 'tag', 'character', 'chapterTitle'],
+    card: ['cardDesc', 'cardPersonality', 'cardScenario', 'cardPersona'],
+    tags: ['relationships', 'characters'],   // 'tags' itself stays: the number of tags
+    part: ['partTr'],                        // 'part' itself stays: one part of the text
+};
+function moveOldLimits(limits, before090) {
+    for (const [old, kinds] of Object.entries(OLD_LIMITS)) {
+        if (!Object.hasOwn(limits, old)) continue;
+        if ((old === 'tags' || old === 'part') && !before090) continue;
+        for (const k of kinds) if (limits[k] === undefined || limits[k] === null || limits[k] === '') limits[k] = limits[old];
+        if (old === 'field' || old === 'card') delete limits[old];
+    }
+}
+
+/** The length limit of one kind of text (⚙ 설정 → 길이 제한; LIMIT_DEFAULTS when the user set none). 0 = no limit. */
 export function limitOf(kind) {
-    const n = Number(getSettings().limits?.[kind]);
+    const set = getSettings().limits?.[kind];
+    const n = Number(set === undefined || set === null || set === '' ? LIMIT_DEFAULTS[kind] : set);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
@@ -74,6 +96,8 @@ export function getSettings() {
     if (!extensionSettings[MODULE]) extensionSettings[MODULE] = structuredClone(defaultSettings);
     const s = extensionSettings[MODULE];
     if (s === checkedSettings) return s;
+    // saved before 0.9.0 (which added the screen theme): limits of that time may stand for several kinds (see moveOldLimits)
+    const before090 = !Object.hasOwn(s, 'theme');
     for (const key of Object.keys(defaultSettings)) {
         if (!Object.hasOwn(s, key)) s[key] = structuredClone(defaultSettings[key]);
     }
@@ -91,6 +115,11 @@ export function getSettings() {
     }
     if (!['all', 'char', 'npc', 'none'].includes(s.mentionScope)) s.mentionScope = 'all';
     s.workDefaults = { ...defaultSettings.workDefaults, ...s.workDefaults };
+    if (s.limitsVersion !== 2) {
+        moveOldLimits(s.limits, before090);
+        s.limitsVersion = 2;
+        saveSettings();
+    }
     if (!SITES[s.lastSite]) s.lastSite = 'ao3';
     if (!MODES[s.lastMode]) s.lastMode = 'work';
     checkedSettings = s;

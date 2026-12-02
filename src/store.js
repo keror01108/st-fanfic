@@ -19,6 +19,7 @@ import {
     ctx,
     currentChatId,
     getSettings,
+    limitOf,
     postBackend,
     randomId,
     resolvedTranslation,
@@ -373,7 +374,12 @@ async function copyWork(c, f, made) {
             work.chapterFiles = from.map(() => '');
             await inBatches(from.map((name, i) => [name, i]).filter(([name]) => name), 4, async ([name, i]) => {
                 const text = await readTextFile(name);
-                if (text === null) return;   // already missing there: the chapter stays empty here
+                if (text === null) {
+                    // not there for now: the copy keeps naming the original's file (read when the work is opened, and
+                    // written under this chat's own name with the next save once it is found)
+                    work.chapterFiles[i] = name;
+                    return;
+                }
                 const copy = chapterFileName(to, i);
                 made.push(copy);
                 await writeFile(copy, text);
@@ -462,7 +468,13 @@ export async function loadWork(f, c = cache) {
         // what the files hold now (as hashes): an unchanged work is not written again. A version 1 file is written
         // again, in today's layout, with the next save
         c.savedWorks.set(f.id, { hash: hashText(headText), bytes: byteLength(headText), stale: inline });
-        found.forEach((x, i) => { if (x) c.savedWorks.set(`${f.id}#${i}`, { ...x, print: chapterPrint(w.chapters[i]) }); });
+        // a chapter read from a file under another name (another chat's, kept by a branch's copy) is written under its
+        // own name with the next save
+        found.forEach((x, i) => {
+            if (!x) return;
+            const elsewhere = names[i] !== chapterFileName(f.workFile, i);   // nothing is known of its own name yet
+            c.savedWorks.set(`${f.id}#${i}`, { ...x, hash: elsewhere ? null : x.hash, print: chapterPrint(w.chapters[i]), stale: elsewhere });
+        });
         // a chapter file that could not be found keeps its place in the work's own file: it may only be out of reach
         // for now. It is looked for again when the work is opened again; until then the chapter shows empty
         for (const i of missing) c.missing.set(`${f.id}#${i}`, names[i]);
@@ -486,7 +498,8 @@ async function findMissingChapters(c, f) {
         const ch = cleanWork({ chapters: [got.json.chapter] })?.chapters?.[0];
         if (!ch) continue;
         f.work.chapters[i] = ch;
-        c.savedWorks.set(key, { hash: hashText(got.text), bytes: byteLength(got.text), print: chapterPrint(ch) });
+        const elsewhere = name !== chapterFileName(f.workFile, i);
+        c.savedWorks.set(key, { hash: elsewhere ? null : hashText(got.text), bytes: byteLength(got.text), print: chapterPrint(ch), stale: elsewhere });
         c.missing.delete(key);
         back++;
     }
@@ -550,6 +563,15 @@ async function putFile(c, name, text, hash, known) {
         }
         const bytes = await writeFile(name, text);
         c.deletes.delete(name);   // written anew: no longer to be removed (a removal that failed earlier must not take it)
+        // read back: another device that wrote the same file at the same moment would show here (its version then
+        // stays on the server, and this one in this window and on this device, as in any conflict)
+        if (!c.force) {
+            const now = await serverHash(name);
+            if (now !== undefined && now !== hash) {
+                c.conflicts.add(name);
+                return { ok: false, conflict: true, bytes };
+            }
+        }
         return { ok: true, bytes };
     } catch (e) {
         console.warn(`[${MODULE}] writing ${name} failed`, e);
@@ -567,7 +589,7 @@ async function saveWork(c, f) {
     const moved = f.workFile !== head;   // first save under this chat's names (a branch's copy, a restored copy)
     const marks = touched.get(w);
     // an empty chapter has no file; one whose file could not be found when the work was read keeps its name
-    const chapterFiles = w.chapters.map((ch, i) => (chapterHasData(ch) ? chapterFileName(head, i) : (!moved && c.missing.get(`${f.id}#${i}`)) || ''));
+    const chapterFiles = w.chapters.map((ch, i) => (chapterHasData(ch) ? chapterFileName(head, i) : c.missing.get(`${f.id}#${i}`) || ''));
     f.written = writtenCount(w);
     let wrote = moved;
     const have = new Set();
@@ -631,6 +653,9 @@ async function saveWork(c, f) {
     }
     f.workFile = head;
     f.chapterSlots = w.chapters.length;
+    // a mark in the list that changes whenever a file of the work is written: the list file changes with it, so another
+    // tab or device that deletes the work (or changes the list) without having seen this change stops with a conflict
+    if (wrote) f.workRev = randomId(8);
     // size on the server: worked out again only when a file of the work changed
     if (wrote || f.workSize == null) {
         f.workSize = [f.id, ...have].reduce((a, key) => a + (Number(c.savedWorks.get(key)?.bytes) || 0), 0);
@@ -653,6 +678,19 @@ async function saveStore(c, pointerToo = false) {
     c.partial = false;
     c.conflicts.clear();
     if (!c.storeId) c.storeId = randomId(12);
+    // other tabs of this browser saving the same data wait until this save is done (the check before each write and
+    // the write itself can't be split up by them)
+    return withSaveLock(c.storeId, () => saveStoreLocked(c, needPointer, live));
+}
+
+async function withSaveLock(id, fn) {
+    const locks = globalThis.navigator?.locks;
+    if (typeof locks?.request !== 'function') return fn();
+    return locks.request(`${MODULE}_save:${id}`, fn);
+}
+
+async function saveStoreLocked(c, needPointer, live) {
+    const st = c.store;
     let ok = true;
     for (const f of allFics(st)) {
         if (f.work && !(await saveWork(c, f))) ok = false;
@@ -1138,10 +1176,10 @@ const CATEGORIES = ['F/F', 'F/M', 'Gen', 'M/M', 'Multi', 'Other'];
 export const STATUSES = ['complete', 'ongoing', 'abandoned'];
 
 const rawList = (v) => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? v.split(/[,，、]/) : []));
-/** A tag (or a name in a list) without "#"; `limited`: cut to the user's limit of one field (see capText). */
-const cleanTag = (x, limited) => {
+/** A tag (or a name in a list) without "#"; `kind`: cut to that length limit (see capText), '' for none. */
+const cleanTag = (x, kind = '') => {
     const t = String(x ?? '').replace(/^#+/, '').trim();
-    return limited ? capText(t, 'field').trim() : t;
+    return kind ? capText(t, kind).trim() : t;
 };
 
 /**
@@ -1152,18 +1190,24 @@ function tagPairs(tagsIn, trIn, limited = true) {
     const raw = rawList(tagsIn);
     const rawTr = rawList(trIn);
     const aligned = rawTr.length === raw.length;
-    let pairs = raw.map((t, i) => ({ tag: cleanTag(t, limited), tr: aligned ? cleanTag(rawTr[i], limited) : '' })).filter(x => x.tag);
+    const kind = limited ? 'tag' : '';
+    let pairs = raw.map((t, i) => ({ tag: cleanTag(t, kind), tr: aligned ? cleanTag(rawTr[i], kind) : '' })).filter(x => x.tag);
     if (limited) pairs = capCount(pairs, 'tags');
     const tags = pairs.map(x => x.tag);
     const tagsTr = aligned && pairs.some(x => x.tr) ? pairs.map(x => x.tr) : [];
     return { tags, tagsTr };
 }
 
-/** A list of names or labels (an array, or a string separated by commas). `limited`: the user's limits apply (see capText). */
-const strList = (v, limited = false) => {
-    const list = rawList(v).map(x => cleanTag(x, limited)).filter(Boolean);
-    return limited ? capCount(list, 'tags') : list;
+/**
+ * A list of names or labels (an array, or a string separated by commas). `limits`: [length kind of one, count kind]
+ * to cut to (see capText), or none.
+ */
+const strList = (v, limits = null) => {
+    const list = rawList(v).map(x => cleanTag(x, limits?.[0] ?? '')).filter(Boolean);
+    return limits ? capCount(list, limits[1]) : list;
 };
+const REL_LIMITS = ['tag', 'relationships'];
+const CHAR_LIMITS = ['character', 'characters'];
 
 const nonNeg = (v) => {
     const n = Math.round(Number(String(v ?? '').replace(/[^\d.]/g, '')));
@@ -1202,8 +1246,8 @@ function makeStats(f) {
  */
 export function normFic(o, site, mode, lang, trLang, { limited = true } = {}) {
     o = o && typeof o === 'object' ? o : {};
-    const field = (v) => (limited ? capText(String(v ?? '').trim(), 'field') : String(v ?? '')).trim();
-    const summary = (v) => (limited ? capText(String(v ?? '').trim(), 'summary') : String(v ?? '')).trim();
+    const field = (v, kind) => (limited ? capText(String(v ?? '').trim(), kind) : String(v ?? '')).trim();
+    const summary = (v) => field(v, 'summary');
     const rating = RATINGS.includes(String(o.rating ?? '').toUpperCase()) ? String(o.rating).toUpperCase() : 'NR';
     let warnings = [...new Set(strList(o.warnings).map(w => w.toLowerCase()).filter(w => WARNINGS.includes(w)))];
     if (warnings.length > 1) warnings = warnings.filter(w => w !== 'none');
@@ -1223,21 +1267,21 @@ export function normFic(o, site, mode, lang, trLang, { limited = true } = {}) {
         lang: lang || '',
         trLang: trLang || '',
         at: Date.now(),
-        title: field(o.title),
-        title_tr: field(o.title_tr),
-        author: field(o.author) || 'anonymous',
+        title: field(o.title, 'title'),
+        title_tr: field(o.title_tr, 'title'),
+        author: field(o.author, 'author') || 'anonymous',
         summary: summary(o.summary),
         summary_tr: summary(o.summary_tr),
-        fandom: field(o.fandom),
+        fandom: field(o.fandom, 'fandom'),
         rating,
         warnings,
         category: [...new Set(strList(o.category).filter(x => CATEGORIES.includes(x)))],
-        relationships: strList(o.relationships, limited),
-        characters: strList(o.characters, limited),
+        relationships: strList(o.relationships, limited ? REL_LIMITS : null),
+        characters: strList(o.characters, limited ? CHAR_LIMITS : null),
         tags,
         tags_tr: tagsTr,
-        series: field(o.series),
-        genre: field(o.genre),
+        series: field(o.series, 'fandom'),
+        genre: field(o.genre, 'genre'),
         kind,
         chapters,
         total,
@@ -1333,10 +1377,14 @@ export function outlineHasChars(w) {
  * How much the next part of a chapter asks for (`written` = characters it has so far, `size` = the chapter's length),
  * and whether it ends the chapter.
  */
-export function nextPart(setup, written, size = setup.chapterChars) {
+export function nextPart(setup, written, size = setup.chapterChars, limit = limitOf('part')) {
+    // one part is never asked to be longer than the user's limit for a part (⚙ 설정 → 길이 제한; 0 = none), so the
+    // chapter is split into parts of that size and ends with the part that brings it within reach of its length
+    const per = limit > 0 ? Math.min(setup.partChars, limit) : setup.partChars;
     const remaining = size - written;
-    const last = remaining <= setup.partChars * 1.25;
-    return { last, target: Math.max(200, last ? Math.max(remaining, Math.round(setup.partChars * 0.5)) : setup.partChars) };
+    const last = remaining <= per * 1.25;
+    const target = Math.max(1, last ? Math.max(remaining, Math.round(per * 0.5)) : per);
+    return { last, target: limit > 0 ? Math.min(target, limit) : target };
 }
 export const chapterChars = (ch) => (ch?.parts ?? []).reduce((a, p) => a + charCount(p.text), 0);
 export const hasText = (w) => w.chapters.some(ch => ch?.parts?.length);
@@ -1443,56 +1491,60 @@ function parseTagLines(text) {
         if (eq > 0) out.push({ tag: l.slice(0, eq), tr: l.slice(eq + 1) });
         else for (const t of l.split(/[,，、]/)) out.push({ tag: t, tr: '' });
     }
-    return capCount(out.map(x => ({ tag: cleanTag(x.tag, true), tr: cleanTag(x.tr, true) })).filter(x => x.tag), 'tags');
+    return capCount(out.map(x => ({ tag: cleanTag(x.tag, 'tag'), tr: cleanTag(x.tr, 'tag') })).filter(x => x.tag), 'tags');
 }
 
 /** Puts the listing editor's fields in. Returns a problem, or ''. */
 export function editListing(f, d) {
-    const field = (v) => capText(String(v ?? '').trim(), 'field').trim();
-    const title = field(d.title);
-    if (!title) return '제목을 비울 수는 없어요.';
+    // a field left as it was keeps what it had, even when it is longer than a limit set since (see capText)
+    const was = listingDraft(f);
+    const same = (key) => d[key] === was[key];
+    const field = (v, kind) => capText(String(v ?? '').trim(), kind).trim();
+    const title = same('title') ? f.title : field(d.title, 'title');
+    if (!String(title ?? '').trim()) return '제목을 비울 수는 없어요.';
     f.title = title;
-    f.author = field(d.author) || f.author;
-    f.fandom = field(d.fandom);
-    f.summary = capText(String(d.summary ?? '').trim(), 'summary').trim();
-    f.series = field(d.series);
-    f.genre = field(d.genre);
+    if (!same('author')) f.author = field(d.author, 'author') || f.author;
+    if (!same('fandom')) f.fandom = field(d.fandom, 'fandom');
+    if (!same('summary')) f.summary = capText(String(d.summary ?? '').trim(), 'summary').trim();
+    if (!same('series')) f.series = field(d.series, 'fandom');
+    if (!same('genre')) f.genre = field(d.genre, 'genre');
     if (RATINGS.includes(d.rating)) f.rating = d.rating;
-    f.relationships = strList(d.relationships, true);
-    f.characters = strList(d.characters, true);
-    const tags = parseTagLines(d.tags);
-    f.tags = tags.map(x => x.tag);
-    if ('title_tr' in d) {
-        f.title_tr = field(d.title_tr);
-        f.summary_tr = capText(String(d.summary_tr ?? '').trim(), 'summary').trim();
-        f.tags_tr = tags.some(x => x.tr) ? tags.map(x => x.tr) : [];
-    } else {
-        f.tags_tr = [];
+    if (!same('relationships')) f.relationships = strList(d.relationships, REL_LIMITS);
+    if (!same('characters')) f.characters = strList(d.characters, CHAR_LIMITS);
+    const hasTr = 'title_tr' in d;
+    if (!same('tags') || hasTr !== ('title_tr' in was)) {
+        const tags = parseTagLines(d.tags);
+        f.tags = tags.map(x => x.tag);
+        f.tags_tr = hasTr && tags.some(x => x.tr) ? tags.map(x => x.tr) : [];
+    }
+    if (hasTr) {
+        if (!same('title_tr')) f.title_tr = field(d.title_tr, 'title');
+        if (!same('summary_tr')) f.summary_tr = capText(String(d.summary_tr ?? '').trim(), 'summary').trim();
     }
     return '';
 }
 
-/** Puts an edited part of the text in. Returns a problem, or ''. */
+/** Puts an edited part of the text in (fields left as they were keep what they had). Returns a problem, or ''. */
 export function editPart(p, d) {
     const text = String(d.text ?? '').replace(/\n{3,}/g, '\n\n').trim();
     if (!text) return '본문을 비울 수는 없어요. 이 부분을 없애려면 "이 부분 지우기"를 눌러 주세요.';
-    p.text = capText(text, 'part');
-    p.recap = capText(String(d.recap ?? '').trim(), 'recap').trim();
-    if ('text_tr' in d) {
+    if (d.text !== p.text) p.text = capText(text, 'part');
+    if (d.recap !== (p.recap ?? '')) p.recap = capText(String(d.recap ?? '').trim(), 'recap').trim();
+    if ('text_tr' in d && d.text_tr !== (p.text_tr ?? '')) {
         const tr = String(d.text_tr ?? '').trim();
-        if (tr) p.text_tr = capText(tr, 'part');
+        if (tr) p.text_tr = capText(tr, 'partTr');
         else { delete p.text_tr; p.trLang = ''; }
     }
     return '';
 }
 
-/** Puts an edited comment in. Returns a problem, or ''. */
+/** Puts an edited comment in (fields left as they were keep what they had). Returns a problem, or ''. */
 export function editComment(x, d) {
     const body = String(d.body ?? '').trim();
     if (!body) return '댓글을 비울 수는 없어요. 없애려면 댓글의 ✕를 눌러 주세요.';
-    x.body = capText(body, 'comment');
-    x.author = capText(String(d.author ?? '').trim(), 'field').trim() || x.author;
-    if ('body_tr' in d) {
+    if (d.body !== x.body) x.body = capText(body, 'comment');
+    if (d.author !== x.author) x.author = capText(String(d.author ?? '').trim(), 'author').trim() || x.author;
+    if ('body_tr' in d && d.body_tr !== (x.body_tr ?? '')) {
         const tr = String(d.body_tr ?? '').trim();
         x.body_tr = capText(tr, 'comment');
         if (!tr) x.trLang = '';

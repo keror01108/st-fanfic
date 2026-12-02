@@ -35,7 +35,7 @@ export function partEditorHtml(f, ci, i) {
         <label class="stff-wlabel">본문 <small>원문 (${esc(ficLanguage(f))})</small>
             <textarea data-ed="text" rows="12" ${maxAttr('part')}>${esc(d.text)}</textarea></label>
         ${'text_tr' in d ? `<label class="stff-wlabel">번역 <small>${esc(p.trLang || '')} · 비우면 "이 화 번역"으로 다시 번역할 수 있어요</small>
-            <textarea data-ed="text_tr" rows="10" ${maxAttr('part')}>${esc(d.text_tr)}</textarea></label>` : ''}
+            <textarea data-ed="text_tr" rows="10" ${maxAttr('partTr')}>${esc(d.text_tr)}</textarea></label>` : ''}
         <label class="stff-wlabel">이어 쓰기용 요약 <small>다음 부분을 쓸 때 AI가 보는 이 부분의 요약이에요. 본문에서 뺀 내용이 여기 남아 있으면 같이 고쳐 주세요.</small>
             <textarea data-ed="recap" rows="2" ${maxAttr('recap')}>${esc(d.recap)}</textarea></label>
         <div class="stff-wrow">
@@ -59,7 +59,7 @@ export function commentEditorHtml(f, ci, i) {
     const d = ui.editing.draft;
     const x = f.work.chapters[ci].comments[i];
     return `<li class="stff-cmt editing"><div class="stff-editor" data-edit="comment" role="group" aria-label="댓글 고치기">
-        <label class="stff-wlabel">작성자<input type="text" data-ed="author" ${maxAttr('field')} value="${esc(d.author)}"></label>
+        <label class="stff-wlabel">작성자<input type="text" data-ed="author" ${maxAttr('author')} value="${esc(d.author)}"></label>
         <label class="stff-wlabel">댓글<textarea data-ed="body" rows="4" ${maxAttr('comment')}>${esc(d.body)}</textarea></label>
         ${'body_tr' in d ? `<label class="stff-wlabel">번역 <small>${esc(x.trLang || '')} · 비우면 "댓글 번역"으로 다시 번역할 수 있어요</small>
             <textarea data-ed="body_tr" rows="3" ${maxAttr('comment')}>${esc(d.body_tr)}</textarea></label>` : ''}
@@ -139,14 +139,14 @@ function editFicHtml(f) {
     const d = ui.editFic.draft;
     const hasTr = 'title_tr' in d;
     // limits (⚙ 설정 → 길이 제한) show as the fields' maxlength; lists are checked entry by entry when saved
-    const input = (key, label, hint = '', limit = 'field') => `<label>${label}${hint ? ` <small>${hint}</small>` : ''}</label>
+    const input = (key, label, hint = '', limit = key) => `<label>${label}${hint ? ` <small>${hint}</small>` : ''}</label>
         <input type="text" data-ef="${key}" ${limit ? maxAttr(limit) : ''} value="${esc(d[key])}">`;
     const area = (key, label, hint = '', rows = 4, limit = '') => `<label>${label}${hint ? ` <small>${hint}</small>` : ''}</label>
         <textarea data-ef="${key}" rows="${rows}" ${limit ? maxAttr(limit) : ''}>${esc(d[key])}</textarea>`;
     return `<div class="stff-settings stff-editfic-form">
         <p class="stff-hint">목록에 보이는 작품 정보를 고쳐요. 고친 제목·요약·태그는 이 작품의 개요·본문·댓글을 만들 때도 그대로 쓰여요. 조회수 같은 숫자는 고치지 않아요.</p>
         ${input('title', '제목')}
-        ${hasTr ? input('title_tr', '제목 번역') : ''}
+        ${hasTr ? input('title_tr', '제목 번역', '', 'title') : ''}
         ${input('author', '작가')}
         ${input('fandom', '원작')}
         ${area('summary', '요약', '', 5, 'summary')}
@@ -154,7 +154,7 @@ function editFicHtml(f) {
         ${area('tags', '태그', `한 줄에 하나${hasTr ? '. 번역은 "태그 = 번역"처럼 적어요' : ''}`, 6)}
         ${input('relationships', '관계', '쉼표로 구분', '')}
         ${input('characters', '등장인물', '쉼표로 구분', '')}
-        ${input('series', '시리즈')}
+        ${input('series', '시리즈', '', 'fandom')}
         ${input('genre', '장르', '조아라·LOFTER 등에 보여요')}
         <label>등급</label>
         <select data-ef="rating">${Object.entries(RATING_TEXT).map(([k, v]) => `<option value="${k}" ${d.rating === k ? 'selected' : ''}>${k} · ${esc(v)}</option>`).join('')}</select>

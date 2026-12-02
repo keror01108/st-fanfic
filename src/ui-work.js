@@ -108,7 +108,7 @@ function workOutlineHtml(f) {
     // a length field per chapter once the model decides them (or any chapter already has one)
     const showChars = w.setup.aiChars || outlineHasChars(w);
     const rows = w.outline.map((c, i) => `<div class="stff-orow">
-        <div class="stff-orow-head"><b>${esc(SITE_WORDS[f.site].chapter(i + 1))}</b><input type="text" data-wo="title" data-i="${i}" ${lock} ${maxAttr('field')} aria-label="${i + 1}화 제목" value="${esc(c.title)}" placeholder="제목">${c.title_tr ? `<small>${esc(c.title_tr)}</small>` : ''}</div>
+        <div class="stff-orow-head"><b>${esc(SITE_WORDS[f.site].chapter(i + 1))}</b><input type="text" data-wo="title" data-i="${i}" ${lock} ${maxAttr('chapterTitle')} aria-label="${i + 1}화 제목" value="${esc(c.title)}" placeholder="제목">${c.title_tr ? `<small>${esc(c.title_tr)}</small>` : ''}</div>
         <textarea data-wo="plan" data-i="${i}" ${lock} ${maxAttr('plan')} aria-label="${i + 1}화 개요" rows="2" placeholder="이 화에서 일어날 일">${esc(c.plan)}</textarea>
         ${showChars ? `<label class="stff-orow-chars">글자 수<input type="number" data-wo="chars" data-i="${i}" ${lock} min="1" step="100" value="${chapterCharsValue(c.chars) || ''}" placeholder="${w.setup.chapterChars} (회별 분량)" aria-label="${i + 1}화 글자 수"></label>` : ''}
     </div>`).join('');

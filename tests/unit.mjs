@@ -1764,14 +1764,14 @@ await test('long texts are kept whole, and limits only apply to new text when th
     const again = backup.readWorkFile(exported(many));
     assert.equal(again.tags.length, 30);
     // the user sets limits: new and edited text is cut, what is stored stays as it is
-    settings().limits = { field: 5, tags: 3, summary: 4 };
+    settings().limits = { title: 5, tag: 5, author: 5, tags: 3, summary: 4 };
     const limited = store.normFic({ ...FIC, title: 'A long title', tags: ['a', 'b', 'c', 'd'], summary: 'abcdefgh' }, 'ao3', 'work', 'English', '');
     assert.deepEqual([limited.title, limited.tags, limited.summary], ['A lon', ['a', 'b', 'c'], 'abcd']);
     assert.equal(backup.readWorkFile(exported(many)).tags.length, 30, 'an import keeps everything');
     store.editListing(limited, { ...store.listingDraft(limited), title: '123456789', tags: 'w\nx\ny\nz' });
     assert.deepEqual([limited.title, limited.tags.length], ['12345', 3]);
     assert.equal(g.work.outline[0].title.length, 220, 'stored text untouched');
-    settings().limits = { field: 0, tags: 0, summary: 0 };
+    settings().limits = { title: 0, tags: 0, summary: 0 };
     assert.equal(store.normFic({ ...FIC, title: 'A long title' }, 'ao3', 'work', 'English', '').title, 'A long title', '0 = no limit');
 });
 
@@ -1792,7 +1792,7 @@ await test('the canon brief is asked for in the length the user set (0 = no leng
 });
 
 await test('material limits: 0 means everything (card fields, messages, memory, world info)', async () => {
-    freshSettings({ includeCard: true, contextMessages: 0, storyMsgChars: 0 });
+    freshSettings({ includeCard: true, contextMessages: 0, storyMsgChars: 0, limits: { cardDesc: 0, cardPersonality: 0, cardScenario: 0, cardPersona: 0 } });
     await freshChat('chat-material');
     context.getCharacterCardFields = () => ({ description: 'D'.repeat(9000) });
     context.chat = Array.from({ length: 60 }, (_, i) => ({ name: 'User', mes: `message ${i}`, is_user: true }));
@@ -1803,7 +1803,7 @@ await test('material limits: 0 means everything (card fields, messages, memory, 
     const text = JSON.stringify(server.requests[0].messages);
     assert.ok(text.includes('D'.repeat(9000)), 'the whole description');
     assert.ok(text.includes('message 0') && text.includes('message 59'), 'every message');
-    settings().limits = { card: 100 };
+    settings().limits = { cardDesc: 100 };
     settings().contextMessages = 5;
     server.requests = [];
     server.replies = [LIST];
@@ -1943,7 +1943,7 @@ await test('editing one field keeps the others whole, even past a limit set sinc
     f.title = 'A rather long title';
     f.tags = ['one', 'two', 'three', 'four'];
     st.lists.ao3 = [f];
-    settings().limits = { part: 100, recap: 50, comment: 20, field: 5, tags: 2 };
+    settings().limits = { part: 100, recap: 50, comment: 20, author: 5, title: 5, fandom: 5, tags: 2 };
     try {
         const p = f.work.chapters[0].parts[0];
         assert.equal(store.editPart(p, { text: p.text, recap: 'only the summary changed' }), '');
@@ -2043,6 +2043,65 @@ await test('with a small limit for one part the chapter is written in parts of t
         settings().limits = {};
         server.replies = [];
     }
+});
+
+await test('length limits: the earlier numbers until the user sets one (0 = none)', async () => {
+    freshSettings();
+    const big = store.normFic({ ...FIC, title: 't'.repeat(400), summary: 's'.repeat(3500), tags: Array.from({ length: 40 }, (_, i) => `tag${i}`), genre: 'g'.repeat(60), relationships: Array.from({ length: 20 }, (_, i) => `A/B${i}`), characters: Array.from({ length: 20 }, (_, i) => `C${i}`) }, 'ao3', 'work', 'English', '');
+    assert.deepEqual([big.title.length, big.summary.length, big.tags.length, big.genre.length, big.relationships.length, big.characters.length], [300, 3000, 30, 40, 12, 16]);
+    settings().limits = { title: 0, tags: 0 };
+    const free = store.normFic({ ...FIC, title: 't'.repeat(400), tags: Array.from({ length: 40 }, (_, i) => `tag${i}`) }, 'ao3', 'work', 'English', '');
+    assert.deepEqual([free.title.length, free.tags.length], [400, 40], '0 = no limit');
+    // the card goes in up to the earlier lengths
+    freshSettings({ includeCard: true });
+    await freshChat('chat-carddefault');
+    context.getCharacterCardFields = () => ({ description: 'D'.repeat(5000), personality: 'P'.repeat(2000) });
+    server.requests = [];
+    server.replies = [LIST];
+    ui.selSite = 'ao3'; ui.selMode = 'work'; ui.topicText = '';
+    await generate.generateList();
+    const text = JSON.stringify(server.requests[0].messages);
+    assert.ok(text.includes('D'.repeat(3990)) && !text.includes('D'.repeat(4001)) && !text.includes('P'.repeat(1501)));
+    delete context.getCharacterCardFields;
+    server.replies = [];
+});
+
+// ---- review of 0.9.0 ----------------------------------------------------------------------------------------------
+await test('limits set in 0.8.x carry over to the kinds they stood for (0 included)', async () => {
+    freshSettings({ limits: { field: 0, card: 0, tags: 2, part: 100 } });
+    const f = store.normFic({ ...FIC, title: 't'.repeat(500), relationships: ['a/b', 'c/d', 'e/f', 'g/h'], characters: ['A', 'B', 'C', 'D'], tags: ['1', '2', '3'] }, 'ao3', 'work', 'English', '');
+    assert.equal(f.title.length, 500, 'no limit stays no limit');
+    assert.deepEqual([f.relationships.length, f.characters.length, f.tags.length], [2, 2, 2]);
+    const l = settings().limits;
+    assert.deepEqual([l.title, l.author, l.chapterTitle, l.cardDesc, l.cardPersona, l.partTr, l.part, l.tags], [0, 0, 0, 0, 0, 100, 100, 2]);
+    assert.ok(!('field' in l) && !('card' in l), 'the old names are gone');
+    assert.equal(settings().limitsVersion, 2);
+    // a kind already set keeps its own value; moved only once
+    freshSettings({ limits: { field: 50, title: 0 } });
+    store.normFic(FIC, 'ao3', 'work', 'English', '');
+    assert.deepEqual([settings().limits.title, settings().limits.author], [0, 50]);
+    freshSettings({ limitsVersion: 2, limits: { tags: 3 } });
+    store.normFic(FIC, 'ao3', 'work', 'English', '');
+    assert.equal(settings().limits.relationships, undefined, 'settings of this version are left as they are');
+});
+
+await test('limits set in 0.9.0 (one kind each already) are not spread to other kinds', async () => {
+    // 0.9.0 saved its settings with a screen theme in them; 0.8.x had none
+    freshSettings({ theme: 'theme', limits: { tags: 2, part: 100 } });
+    const f = store.normFic({ ...FIC, relationships: ['a/b', 'c/d', 'e/f'], characters: ['A', 'B', 'C'], tags: ['1', '2', '3'] }, 'ao3', 'work', 'English', '');
+    assert.deepEqual([f.tags.length, f.relationships.length, f.characters.length], [2, 3, 3]);
+    const l = settings().limits;
+    assert.deepEqual([l.relationships, l.characters, l.partTr], [undefined, undefined, undefined], 'their own (earlier) values stay');
+    // the same from 0.8.x (no theme saved): spread as 0.8.x meant it
+    freshSettings({ limits: { tags: 2, part: 100 } });
+    store.normFic(FIC, 'ao3', 'work', 'English', '');
+    assert.deepEqual([settings().limits.relationships, settings().limits.partTr], [2, 100]);
+    // 0.8.x settings changed again in 0.9 ("field"/"card" still there, a theme saved): those two are moved, "tags"
+    // and "part" are left to their own kind
+    freshSettings({ theme: 'dark', limits: { card: 0, field: 0, tags: 2, part: 100 } });
+    store.normFic(FIC, 'ao3', 'work', 'English', '');
+    const m = settings().limits;
+    assert.deepEqual([m.cardDesc, m.title, m.relationships, m.characters, m.partTr], [0, 0, undefined, undefined, undefined]);
 });
 
 // ---- report -----------------------------------------------------------------------------------------------------

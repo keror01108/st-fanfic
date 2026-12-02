@@ -39,8 +39,10 @@ export const defaultSettings = Object.freeze({
     realKnowledge: true,         // 현실 모드: writers and readers only know what is public in their world (knowledge_real, brief_real)
     useSlopKiller: false,        // when Slop-killer is installed: put its saved banned phrases into list (and later text) requests
     maxTokens: 4000,
+    theme: 'theme',              // 화면 테마: theme (follow SillyTavern) | light | dark
+    minReasoning: false,         // 추론 최소화: ask reasoning models to think as little as possible (every request)
     briefChars: 3000,            // how long the canon brief is asked to be (0 = no length given)
-    limits: {},                  // 길이 제한, all 0 (= none) unless the user sets them: field, summary, tags, brief, plot, plan, part, recap, comment, card
+    limits: {},                  // 길이 제한 the user set (a kind not in it: LIMIT_DEFAULTS); 0 = none
     workDefaults: { chapterChars: 5000, partChars: 2000, commentCount: 6 },   // last values used in a work's setup
     lastSite: 'ao3',
     lastMode: 'work',
@@ -121,6 +123,35 @@ export function langCode(name) {
 // ---------------------------------------------------------------------------
 // Fixed rule added to every request; not editable.
 export const SAFETY_RULE = 'Content rules: romantic or sexual content only involves adult characters, and nothing sexualizes anyone under 18. Never write about real people of the actual, real world.';
+
+/**
+ * 길이 제한 when the user has not set one (the limits the extension had before they could be set). 0 = none.
+ * Applied only where text is made or typed, never to what is stored or imported.
+ */
+export const LIMIT_DEFAULTS = {
+    title: 300,            // a work's title (and its translation)
+    author: 100,           // an author's or a commenter's name
+    fandom: 200,           // canon name, series
+    genre: 40,
+    tag: 120,              // one tag or relationship (and its translation)
+    character: 80,         // one character's name
+    tags: 30,              // tags of a work
+    relationships: 12,
+    characters: 16,
+    summary: 3000,         // a work's summary (and its translation)
+    brief: 12000,          // canon brief
+    plot: 20000,           // 대략적인 전개
+    chapterTitle: 200,
+    plan: 2000,            // one chapter's plan in the outline
+    part: 200000,          // one part of the text
+    partTr: 400000,        // its translation
+    recap: 600,            // a part's summary for writing on
+    comment: 4000,         // a comment (and its translation)
+    cardDesc: 4000,        // sent to the model: the character card's description,
+    cardPersonality: 1500, // personality,
+    cardScenario: 2000,    // scenario
+    cardPersona: 2000,     // and the user's persona
+};
 
 export const DEFAULT_PROMPTS = {
     // ---- roles (extension prompt mode only)
@@ -249,6 +280,7 @@ Phrases: {{list}}`,
     translation_same: `ALSO fill "title_tr" and "summary_tr" with natural {{translation}} translations, and "tags_tr" with the {{translation}} translation of each tag (same order and number as "tags"). Leave a field empty ("" or []) when the original is already in {{translation}}.`,
     translate_system: `You are a professional translator of fandom and web fiction text.`,
     tail: '',
+    reasoning_min: `Answer right away. Do not think out loud, do not write a reasoning, analysis or <think> section, and do not plan step by step before answering — output only what is asked for.`,
     translate: `Translate the "text" of every item into natural {{translation}}, the way {{translation}}-speaking fans would write it. Keep the tone, line breaks (\\n), fandom slang and formatting. Keep personal names as they are, or transliterate them only when that is how {{translation}} speakers would write them. Tags stay short like tags. If a text is already in {{translation}}, return "" for it. Reply with JSON only, in this exact shape: {"items":[{"id":0,"text":"..."}]}`,
     translate_comments_same: `Fill "body_tr" with a natural {{translation}} translation of each comment; leave it empty when the comment is already in {{translation}}.`,
     translate_text: `Translate the fan fiction passage in <passage> into natural {{translation}}, as a skilled literary translator would. Keep the paragraph breaks, the tone, the voice and the formatting. Keep personal names as they are, or transliterate them only when that is how {{translation}} speakers write them. Output only the translation.`,
@@ -297,6 +329,7 @@ export const PROMPT_LABELS = {
     system_brief: '역할 · 원작 자료 요약 (확장 프롬프트 방식에서만)',
     system_comments: '역할 · 댓글 쓰기 (확장 프롬프트 방식에서만)',
     tail: '맨 밑 프롬프트 (켰을 때만 — 요청 맨 끝 메시지)',
+    reasoning_min: '추론 최소화 지시 (설정의 연결에서 켰을 때만)',
     mode_work: '목록 · 작품 모드 ({{fandom_rule}}=작품 제목 규칙)',
     mode_real: '목록 · 현실 모드',
     fandom_known: '목록 · 작품 제목이 정해져 있을 때 ({{fandom}}=제목)',

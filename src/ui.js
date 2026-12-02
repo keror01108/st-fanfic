@@ -95,11 +95,21 @@ function isOpen() {
     return $id('stff_overlay')?.classList.contains('open');
 }
 
+// ---- screen theme (⚙ 설정 → 화면) -----------------------------------------------------
+const THEMES = ['theme', 'light', 'dark'];
+const themeName = () => (THEMES.includes(getSettings().theme) ? getSettings().theme : 'theme');
+
+function applyTheme() {
+    const ov = $id('stff_overlay');
+    if (!ov) return;
+    for (const t of THEMES) ov.classList.toggle(`stff-t-${t}`, t === themeName());
+}
+
 function buildOverlay() {
     if ($id('stff_overlay')) return;
     const siteBtns = Object.entries(SITES).map(([id, si]) => `<button class="stff-site" data-site="${id}" aria-label="${esc(si.name)}">${esc(si.label)}</button>`).join('');
     document.body.insertAdjacentHTML('beforeend', `
-    <div id="stff_overlay" class="stff-overlay">
+    <div id="stff_overlay" class="stff-overlay stff-t-${themeName()}">
         <div class="stff-window" role="dialog" aria-modal="true" aria-label="깡깡 팬픽션" tabindex="-1">
             <div class="stff-top">
                 <b class="stff-brand"><i class="fa-solid fa-book-open"></i> 팬픽</b>
@@ -1021,7 +1031,7 @@ function applyOutlineField(t) {
         const n = chapterCharsValue(t.value);
         if (n) row.chars = n; else delete row.chars;
     } else {
-        if (t.dataset.wo === 'title') row.title = capText(t.value, 'field');
+        if (t.dataset.wo === 'title') row.title = capText(t.value, 'chapterTitle');
         else row.plan = capText(t.value, 'plan');
     }
     saveChatStoreSoon();
@@ -1036,6 +1046,7 @@ async function onChange(e) {
     if (t.dataset.set) {
         applySetting(t);
         if (t.dataset.set === 'trDisplay') rerenderView();
+        if (t.dataset.set === 'theme') applyTheme();
         return;
     }
     if (t.dataset.limit) {

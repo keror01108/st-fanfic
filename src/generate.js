@@ -1,6 +1,17 @@
 // Generation: request pieces, tasks (one at a time, can be stopped), listings, works, comments, translation
 import { LANG_LABEL, langCode, MODULE, SAFETY_RULE, sameLanguage, SITES } from './config.js';
-import { capText, chatKey, clampInt, ctx, esc, getSettings, resolvedLanguage, resolvedTranslation, truncate } from './core.js';
+import {
+    capText,
+    chatKey,
+    clampInt,
+    ctx,
+    esc,
+    getSettings,
+    limitOf,
+    resolvedLanguage,
+    resolvedTranslation,
+    truncate,
+} from './core.js';
 import { hooks, listPages, taskState, ui } from './state.js';
 import { extractJson, salvageArray, stripThinking } from './parse.js';
 import { bannedPhrasesBlock, buildContextBlock, buildPresetMessages, P } from './gather.js';
@@ -372,7 +383,7 @@ export function generateList() {
         }).filter(f => f.title);
         const st = taskStore();
         const fandom = String(json?.fandom ?? '').trim();
-        if (mode === 'work' && !st.fandom && fandom) st.fandom = capText(fandom, 'field');
+        if (mode === 'work' && !st.fandom && fandom) st.fandom = capText(fandom, 'fandom');
         st.lists[site] = [...made, ...(st.lists[site] ?? [])];
         if (handleIsOpen(busy?.data)) listPages.set(`${site}:${mode}`, 1);
         if (!(await saveChatStoreNow(busy?.data ?? undefined)) && busy?.data && handleIsOpen(busy.data)) warnNotSaved(busy.data);
@@ -444,9 +455,9 @@ async function translateFicFields(fics, translation, signal, same) {
         where.forEach(([f, field, k], n) => {
             if (tr[n] === null) { missing.add(f); return; }
             const t = tr[n];
-            if (field === 'title') f.title_tr = capText(t, 'field');
+            if (field === 'title') f.title_tr = capText(t, 'title');
             else if (field === 'summary') f.summary_tr = capText(t, 'summary');
-            else f.tags_tr[k] = capText(t, 'field');
+            else f.tags_tr[k] = capText(t, 'tag');
         });
         for (const f of batch) {
             if (!f.tags_tr.some(Boolean)) f.tags_tr = [];
@@ -624,8 +635,8 @@ export async function makeOutline(f, { addOne = false } = {}, signal, same) {
         if (!Array.isArray(arr)) throw badReply('개요 응답 형식이 맞지 않아요 ("chapters" 목록이 없어요).');
         const got = arr.filter(x => x && typeof x === 'object').map((x) => {
             const row = {
-                title: capText(String(x?.title ?? '').trim(), 'field'),
-                title_tr: capText(String(x?.title_tr ?? '').trim(), 'field'),
+                title: capText(String(x?.title ?? '').trim(), 'chapterTitle'),
+                title_tr: capText(String(x?.title_tr ?? '').trim(), 'chapterTitle'),
                 plan: capText(String(x?.plan ?? '').trim(), 'plan'),
             };
             const chars = aiChars ? chapterCharsValue(x?.chars ?? x?.characters ?? x?.length) : 0;
@@ -682,7 +693,9 @@ export async function writePart(f, ci, { redo = false } = {}, signal, same) {
     const ch = chapterOf(w, ci);
     const before = redo ? ch.parts.slice(0, -1) : ch.parts;
     const written = before.reduce((a, p) => a + charCount(p.text), 0);
-    const { last: isLast, target } = nextPart(st, written, chapterSize(w, ci));
+    // with a length limit for one part (⚙ 설정 → 길이 제한), parts are at most that long (see nextPart)
+    const partLimit = limitOf('part');
+    const { last: isLast, target } = nextPart(st, written, chapterSize(w, ci), partLimit);
     const language = ficLanguage(f);
     const n = ci + 1;
     const c = await workCommon(f);
@@ -708,14 +721,19 @@ export async function writePart(f, ci, { redo = false } = {}, signal, same) {
         return { ...got, cut: cutOff(raw, info) };
     });
     if (!same()) throw chatChangedError();
-    const part = { text: capText(text, 'part'), recap, at: Date.now() };
+    // longer than the user's limit: what is kept is the start, so the chapter does not end there, and the reply's
+    // summary (which covers the part left out) gives way to the end of the text kept (see partRecap)
+    const kept = capText(text, 'part');
+    const trimmed = kept.length < text.length;
+    const part = { text: kept, recap: trimmed ? '' : recap, at: Date.now() };
     if (redo && ch.parts.length) ch.parts[ch.parts.length - 1] = part;
     else ch.parts.push(part);
     // a reply cut off by the token limit, or far shorter than asked for, does not end the chapter: it stays open
     // (이어 쓰기 / 여기서 끝내기)
-    const short = charCount(text) < target * 0.4;
-    ch.done = isLast && !short && !cut;
-    if (cut) toastr.info(`응답이 최대 응답 토큰에 닿아 중간에 끊겼어요.${isLast ? ' 이 화를 끝내지 않고 열어 뒀으니 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.' : ''} 자주 끊기면 설정의 최대 응답 토큰을 늘려 주세요.`, '', { timeOut: 10000 });
+    const short = charCount(kept) < target * 0.4;
+    ch.done = isLast && !short && !cut && !trimmed;
+    if (trimmed) toastr.info(`응답이 본문 한 부분 길이 제한(${partLimit}자)보다 길어서 앞부분만 저장했어요. 이 화는 끝내지 않고 열어 뒀어요.`, '', { timeOut: 10000 });
+    else if (cut) toastr.info(`응답이 최대 응답 토큰에 닿아 중간에 끊겼어요.${isLast ? ' 이 화를 끝내지 않고 열어 뒀으니 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.' : ''} 자주 끊기면 설정의 최대 응답 토큰을 늘려 주세요.`, '', { timeOut: 10000 });
     else if (isLast && short) toastr.info('이번 부분이 요청한 분량보다 많이 짧아서, 이 화를 끝내지 않고 열어 뒀어요. 이어 쓰거나 "여기서 이 화 끝내기"를 눌러 주세요.', '', { timeOut: 8000 });
     markChapter(f, ci);
     saveSoon();
@@ -778,7 +796,7 @@ export async function makeComments(f, ci, signal, same) {
         }
         kept.set(startAt + k, startAt + made.length);
         made.push({
-            author: capText(String(x.author ?? '').trim(), 'field') || 'Guest',
+            author: capText(String(x.author ?? '').trim(), 'author') || 'Guest',
             body,
             body_tr: sameCall ? capText(String(x.body_tr ?? '').trim(), 'comment') : '',
             reply_to: reply,
@@ -823,7 +841,7 @@ export async function translateChapter(f, ci, signal, same) {
             return t;
         });
         if (!same()) throw chatChangedError();
-        p.text_tr = capText(text, 'part');
+        p.text_tr = capText(text, 'partTr');
         p.trLang = translation;
         markChapter(f, ci);
         saveSoon();

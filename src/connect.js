@@ -1,6 +1,6 @@
 // Connections: main API · SillyTavern connection profile · API added in the panel (always through ST's server)
 import { apiHost, clampInt, ctx, esc, getSettings, postBackend } from './core.js';
-import { presetManager } from './gather.js';
+import { P, presetManager } from './gather.js';
 import { secretTarget, usesStoredSecret } from './secrets.js';
 
 // ---------------------------------------------------------------------------
@@ -151,7 +151,7 @@ export function apiRoute(api) {
     return route;
 }
 
-export async function callCustomApi(api, messages, signal, maxTokens = 0, info = null) {
+export async function callCustomApi(api, messages, signal, maxTokens = 0, info = null, extra = {}) {
     if (!String(api.model ?? '').trim()) throw new Error(`"${api.name}"에 모델이 정해지지 않았어요. 팬픽 창 설정의 연결에서 모델을 적어 주세요.`);
     const body = {
         ...apiRoute(api),
@@ -159,6 +159,7 @@ export async function callCustomApi(api, messages, signal, maxTokens = 0, info =
         messages,
         max_tokens: maxTokens || clampInt(getSettings().maxTokens, 256, 200000, 4000),
         stream: false,
+        ...extra,
     };
     if (api.kind === 'claude' || api.kind === 'google' || api.kind === 'vertex') body.use_sysprompt = true;
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -244,6 +245,15 @@ export async function listProfileModels(profile) {
  * Sends a list of { role, content } messages through the chosen connection and returns the reply text. `info`, when
  * given, gets `finish`: why the model stopped, where the connection tells (null otherwise).
  */
+/** 추론 최소화: the instruction joins the first system message (or opens the request as one). The messages are not changed. */
+function withReasoningNote(messages) {
+    const note = P('reasoning_min').trim();
+    if (!note) return messages;
+    const i = messages.findIndex(m => m?.role === 'system');
+    if (i < 0) return [{ role: 'system', content: note }, ...messages];
+    return messages.map((m, k) => (k === i ? { ...m, content: `${m.content}\n\n${note}` } : m));
+}
+
 export async function callModel(messages, signal, connValue, modelOverride = '', tokenLimit = 0, info = null) {
     const c = ctx();
     if (info) info.finish = null;
@@ -252,10 +262,13 @@ export async function callModel(messages, signal, connValue, modelOverride = '',
     const forced = String(modelOverride ?? '').trim();
     const maxTokens = Math.max(clampInt(s.maxTokens, 256, 200000, 4000), Number(tokenLimit) || 0);
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');   // stopped while the request was being prepared
+    // 추론 최소화: an instruction for every model, plus SillyTavern's lowest reasoning effort where a request can carry it
+    const lowEffort = s.minReasoning ? { reasoning_effort: 'min', include_reasoning: false } : {};
+    if (s.minReasoning) messages = withReasoningNote(messages);
 
     if (conn.type === 'api') {
         if (!conn.api) throw new Error('골라 둔 API가 지워졌어요. 팬픽 창 설정의 연결에서 다시 골라 주세요.');
-        return callCustomApi(forced ? { ...conn.api, model: forced } : conn.api, messages, signal, maxTokens, info);
+        return callCustomApi(forced ? { ...conn.api, model: forced } : conn.api, messages, signal, maxTokens, info, lowEffort);
     }
     if (conn.type === 'profile') {
         if (!connectionManagerOn()) throw new Error('Connection Manager 확장이 꺼져 있어요. 다른 연결을 고르거나 확장을 다시 켜 주세요.');
@@ -277,7 +290,7 @@ export async function callModel(messages, signal, connValue, modelOverride = '',
                 // Merging the preset rebuilds the request from the preset's settings; Vertex loses its sign-in fields that way
                 includePreset: !vertex && presetFitsProfile(conn.profile),
                 includeInstruct: true,
-            }, { ...(vertex ?? {}), ...(model ? { model } : {}) });
+            }, { ...(vertex ?? {}), ...(model ? { model } : {}), ...lowEffort });
         } catch (e) {
             if (e?.name === 'AbortError' || e?.cause?.name === 'AbortError' || signal?.aborted) throw new DOMException('Aborted', 'AbortError');
             const msg = String(e?.cause?.message || e?.message || e);

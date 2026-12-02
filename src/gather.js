@@ -378,13 +378,12 @@ export async function buildContextBlock() {
                 const names = (group?.members ?? []).map(av => c.characters.find(ch => ch.avatar === av)?.name).filter(Boolean);
                 if (names.length) parts.push(`[Group members]\n${names.join(', ')}`);
             }
-            // each field whole, unless the user set a limit (⚙ 설정 → 참고할 채팅)
-            const card = limitOf('card');
-            const cut = (t) => (card ? truncate(t, card) : String(t));
-            if (f.description) parts.push(`[Character: ${charName}]\n${cut(f.description)}`);
-            if (f.personality) parts.push(`[${charName}'s personality]\n${cut(f.personality)}`);
-            if (f.scenario) parts.push(`[Scenario]\n${cut(f.scenario)}`);
-            if (f.persona) parts.push(`[Protagonist / user persona: ${userName}]\n${cut(f.persona)}`);
+            // each field up to its length limit (⚙ 설정 → 길이 제한; 0 = whole)
+            const cut = (t, kind) => (limitOf(kind) ? truncate(t, limitOf(kind)) : String(t));
+            if (f.description) parts.push(`[Character: ${charName}]\n${cut(f.description, 'cardDesc')}`);
+            if (f.personality) parts.push(`[${charName}'s personality]\n${cut(f.personality, 'cardPersonality')}`);
+            if (f.scenario) parts.push(`[Scenario]\n${cut(f.scenario, 'cardScenario')}`);
+            if (f.persona) parts.push(`[Protagonist / user persona: ${userName}]\n${cut(f.persona, 'cardPersona')}`);
         } catch (e) {
             console.warn(`[${MODULE}] card fields failed`, e);
         }
