@@ -1126,90 +1126,138 @@
     margin-left: auto;
 }
 
-/* ---- Joara ---------------------------------------------------------------------- */
+/* ---- Joara (mobile search result look) --------------------------------------- */
 .stff-site-joara {
+    --stff-accent: #3a6ff0;
     background: #fff;
     color: #222;
-    font-family: "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+    font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
     font-size: 14px;
 }
 
 .stff-jr-top {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px 14px;
-    border-bottom: 2px solid #f26c3a;
+    gap: 16px;
+    padding: 14px 16px;
+    font-size: 18px;
+    color: #222;
 }
 
-.stff-jr-logo {
-    font-weight: 900;
-    color: #f26c3a;
-    font-size: 19px;
-    letter-spacing: 1px;
+.stff-jr-q {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stff-jr-tabs {
+    display: flex;
+    gap: 8px;
+    padding: 4px 14px 12px;
+    border-bottom: none;
+    background: #fff;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.stff-jr-tabs span {
+    flex: none;
+    padding: 7px 16px;
+    border-radius: 999px;
+    background: #f2f2f2;
+    color: #888;
+    font-size: 14px;
+    border: 1.5px solid transparent;
 }
 
 .stff-jr-tabs .on {
-    color: #f26c3a;
-    font-weight: bold;
+    background: #fff;
+    color: #111;
+    border-color: #111;
 }
 
-.stff-jr-head {
-    padding: 12px 16px 6px;
-    font-weight: bold;
-    font-size: 15px;
-}
-
-.stff-jr-head span {
-    font-weight: normal;
-    color: #999;
-    font-size: 12px;
-    margin-left: 6px;
+.stff-jr-tabs .on b {
+    color: var(--stff-accent);
+    font-weight: 600;
 }
 
 .stff-jr-list {
-    padding: 0 16px 20px;
+    padding: 0 14px 20px;
 }
 
 .stff-jr-row {
     position: relative;
     display: flex;
     gap: 14px;
-    padding: 14px 36px 14px 0;
-    border-bottom: 1px solid #eee;
+    padding: 14px 32px 18px 0;
+}
+
+.stff-jr-left {
+    flex: none;
+    width: 128px;
 }
 
 .stff-jr-cover {
     position: relative;
-    width: 90px;
-    height: 126px;
-    flex: none;
-    border-radius: 4px;
+    width: 128px;
+    height: 196px;
+    border-radius: 8px;
     display: flex;
     align-items: flex-end;
-    padding: 6px;
+    padding: 8px;
     color: #fff;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: bold;
-    line-height: 1.3;
+    line-height: 1.35;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
     overflow: hidden;
 }
 
+.stff-jr-ctitle {
+    padding-right: 22px;
+}
+
+.stff-jr-star {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    font-size: 18px;
+    color: #fff;
+}
+
 .stff-jr-19 {
     position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 20px;
-    height: 20px;
+    top: 6px;
+    left: 6px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
     background: #e53935;
     color: #fff;
-    font-size: 10px;
+    font-size: 11px;
     display: flex;
     align-items: center;
     justify-content: center;
     text-shadow: none;
+}
+
+.stff-jr-vote {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: #f4f4f4;
+    font-size: 13px;
+    font-weight: 600;
+    color: #333;
+}
+
+.stff-jr-vote i {
+    color: #ccc;
 }
 
 .stff-jr-info {
@@ -1217,60 +1265,28 @@
     min-width: 0;
 }
 
-.stff-jr-badges {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    font-size: 11px;
-}
-
-.stff-jr-badges span {
-    padding: 1px 6px;
-    border-radius: 3px;
-    background: #f3f3f3;
-    color: #666;
-}
-
-.stff-jr-badges .stff-jr-parody {
-    background: #fff1ea;
-    color: #f26c3a;
-}
-
-.stff-jr-badges .stff-jr-on {
-    background: #eaf4ff;
-    color: #2b7de9;
-}
-
-.stff-jr-badges .stff-jr-done {
-    background: #eef8ee;
-    color: #3a9a3a;
-}
-
-.stff-jr-badges .stff-jr-stop {
-    background: #f5f5f5;
+.stff-jr-meta {
+    font-size: 13px;
     color: #999;
 }
 
 .stff-jr-title {
-    margin-top: 5px;
+    margin-top: 6px;
     font-size: 16px;
-    font-weight: bold;
+    font-weight: 700;
     line-height: 1.4;
+    color: #222;
 }
 
 .stff-jr-author {
-    margin-top: 3px;
+    margin-top: 4px;
     font-size: 13px;
-    color: #666;
-}
-
-.stff-jr-orig {
     color: #999;
 }
 
 .stff-jr-intro {
-    margin-top: 6px;
-    color: #555;
+    margin-top: 8px;
+    color: #888;
     font-size: 13px;
     line-height: 1.6;
     display: -webkit-box;
@@ -1284,17 +1300,470 @@
     display: block;
 }
 
-.stff-jr-tags span {
-    color: #888;
-}
-
 .stff-jr-stats {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 10px;
-    margin-top: 8px;
+    gap: 4px 12px;
+    margin-top: 10px;
     font-size: 12px;
     color: #999;
+}
+
+.stff-jr-stats i {
+    color: #c4c4c4;
+}
+
+.stff-jr-chips,
+.stff-jr-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.stff-jr-chips span {
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: #f2f2f2;
+    color: #555;
+    font-size: 12px;
+}
+
+.stff-jr-tags span {
+    color: #aaa;
+    font-size: 12px;
+}
+
+/* ---- shared: open a work, written mark, pages ---------------------------------------------- */
+.stff-site-ao3 { --stff-accent: #900; }
+.stff-site-lofter { --stff-accent: #2bb673; }
+.stff-site-postype { --stff-accent: #5b4cf0; }
+.stff-site-pixiv { --stff-accent: #0096fa; }
+
+.stff-page [data-open] {
+    cursor: pointer;
+}
+
+.stff-page [data-open]:hover .stff-ao3-title,
+.stff-page [data-open]:hover .stff-lof-title,
+.stff-page [data-open]:hover .stff-pt-title,
+.stff-page [data-open]:hover .stff-px-title,
+.stff-page [data-open]:hover .stff-jr-title {
+    text-decoration: underline;
+}
+
+.stff-page [data-open]:focus-visible {
+    outline: 2px solid var(--stff-accent, #888);
+    outline-offset: 2px;
+}
+
+.stff-written {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--stff-accent, #888);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    vertical-align: 2px;
+    text-decoration: none;
+}
+
+.stff-page .stff-pager {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 12px 26px;
+}
+
+.stff-page .stff-pager button {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid #ddd;
+    background: #fff;
+    color: #444;
+}
+
+.stff-page .stff-pager button.on {
+    background: var(--stff-accent, #444);
+    border-color: var(--stff-accent, #444);
+    color: #fff;
+}
+
+.stff-page .stff-pager button:disabled {
+    opacity: 0.35;
+}
+
+/* ---- work page --------------------------------------------------------------------- */
+.stff-work {
+    min-height: 100%;
+    padding-bottom: 40px;
+}
+
+.stff-whead {
+    padding: 4px 14px 0;
+}
+
+.stff-whead .stff-ao3-list {
+    padding-top: 10px;
+}
+
+.stff-whead .stff-lof-card {
+    margin-top: 10px;
+}
+
+.stff-wtools {
+    margin: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.stff-wsec {
+    border: 1px solid #e2e2e6;
+    border-radius: 10px;
+    background: #f8f8fa;
+    color: #333;
+    font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    font-size: 14px;
+}
+
+.stff-wsec > summary {
+    cursor: pointer;
+    padding: 9px 12px;
+    font-weight: 600;
+    user-select: none;
+}
+
+.stff-wsec-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 2px 12px 12px;
+}
+
+.stff-wgrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 8px 12px;
+}
+
+.stff-wgrid label,
+.stff-wlabel {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    color: #555;
+}
+
+.stff-wlabel small {
+    color: #999;
+}
+
+.stff-overlay .stff-page input,
+.stff-overlay .stff-page select,
+.stff-overlay .stff-page textarea {
+    color: #222;
+    background: #fff;
+    border: 1px solid #d0d0d6;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 14px;
+    width: 100%;
+}
+
+.stff-overlay .stff-page select option {
+    color: #222;
+    background: #fff;
+}
+
+.stff-whint {
+    margin: 0;
+    font-size: 12.5px;
+    color: #888;
+    line-height: 1.5;
+}
+
+.stff-wrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.stff-overlay .stff-page button.stff-btn {
+    background: #fff;
+    color: #333;
+    border: 1px solid #cfcfd6;
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 13px;
+}
+
+.stff-overlay .stff-page button.stff-btn.primary {
+    background: var(--stff-accent, #444);
+    border-color: var(--stff-accent, #444);
+    color: #fff;
+}
+
+.stff-orow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    border-radius: 8px;
+    background: #fff;
+    border: 1px solid #e6e6ea;
+}
+
+.stff-orow-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.stff-orow-head b {
+    flex: none;
+    font-size: 13px;
+    color: var(--stff-accent, #444);
+}
+
+.stff-overlay .stff-page .stff-orow-head input {
+    flex: 1;
+    width: auto;
+    min-width: 140px;
+}
+
+.stff-orow-head small {
+    width: 100%;
+    color: #999;
+}
+
+.stff-chapnav {
+    display: flex;
+    gap: 6px;
+    padding: 4px 14px 6px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.stff-overlay .stff-page .stff-chapnav button {
+    flex: none;
+    background: #fff;
+    color: #555;
+    border: 1px solid #d8d8de;
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 13px;
+}
+
+.stff-overlay .stff-page .stff-chapnav button.part {
+    border-color: var(--stff-accent, #888);
+    color: var(--stff-accent, #555);
+}
+
+.stff-overlay .stff-page .stff-chapnav button.done {
+    background: #f2f2f4;
+}
+
+.stff-overlay .stff-page .stff-chapnav button.on {
+    background: var(--stff-accent, #444);
+    border-color: var(--stff-accent, #444);
+    color: #fff;
+}
+
+.stff-wchapter {
+    margin: 6px 14px 0;
+    padding: 16px 18px;
+    border-top: 1px solid #eee;
+}
+
+.stff-chap-title {
+    margin: 0 0 14px;
+    font-size: 18px;
+    font-weight: 700;
+    text-align: center;
+    color: inherit;
+}
+
+.stff-wtext {
+    font-size: 15.5px;
+    line-height: 1.9;
+    color: #262626;
+}
+
+.stff-wtext p {
+    margin: 0 0 0.9em;
+    white-space: pre-wrap;
+}
+
+.stff-site-ao3 .stff-wtext {
+    font-family: Georgia, "Times New Roman", serif;
+}
+
+.stff-site-ao3 .stff-chap-title {
+    font-family: Georgia, serif;
+    font-weight: normal;
+    color: #900;
+}
+
+.stff-site-pixiv .stff-wtext {
+    font-family: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif;
+}
+
+.stff-wempty {
+    color: #aaa;
+    text-align: center;
+}
+
+.stff-wbusy {
+    padding: 10px 0;
+    color: var(--stff-accent, #666);
+    font-size: 14px;
+}
+
+.stff-wctl {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed #e2e2e6;
+}
+
+.stff-wcount {
+    margin-right: auto;
+    font-size: 13px;
+    color: #888;
+}
+
+.stff-wcomments {
+    margin: 10px 14px 0;
+    padding: 14px 18px;
+    border-top: 1px solid #eee;
+}
+
+.stff-wcomments h4 {
+    margin: 0 0 10px;
+    font-size: 16px;
+}
+
+.stff-wcomments h4 span {
+    color: var(--stff-accent, #666);
+}
+
+.stff-cmt-list,
+.stff-cmt-replies {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.stff-cmt {
+    padding: 10px 0;
+    border-bottom: 1px solid #f0f0f0;
+}
+
+.stff-cmt-replies .stff-cmt {
+    margin-left: 18px;
+    padding-left: 10px;
+    border-left: 2px solid #eee;
+    border-bottom: none;
+}
+
+.stff-cmt-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+}
+
+.stff-cmt-av {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    flex: none;
+}
+
+.stff-cmt-badge {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--stff-accent, #666);
+    color: #fff;
+    font-size: 11px;
+}
+
+.stff-cmt-time {
+    margin-left: auto;
+    color: #aaa;
+    font-size: 12px;
+}
+
+.stff-cmt-body {
+    margin-top: 5px;
+    font-size: 14px;
+    line-height: 1.6;
+    color: #333;
+}
+
+.stff-cmt-none {
+    color: #aaa;
+    font-size: 13px;
+}
+
+.stff-site-ao3 .stff-cmt-body {
+    font-family: Georgia, serif;
+}
+
+/* ---- toolbar topic, prompt editor ------------------------------------------------- */
+.stff-bar #stff_topic {
+    flex: 1 1 200px;
+    min-width: 140px;
+}
+
+.stff-bar-work {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stff-pr-use {
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--SmartThemeQuoteColor, #e18a24);
+    font-size: 0.88em;
+}
+
+.stff-psaves {
+    border: 1px solid var(--SmartThemeBorderColor, #444);
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+
+.stff-psaves > summary {
+    cursor: pointer;
+}
+
+.stff-psave {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 0;
+    border-top: 1px solid var(--SmartThemeBorderColor, #444);
+}
+
+.stff-psave.on {
+    border-left: 3px solid var(--SmartThemeQuoteColor, #e18a24);
+    padding-left: 8px;
+}
+
+.stff-sec-body > .stff-psaves,
+.stff-sec-body > #stff_pr_box {
+    width: 100%;
 }
 
 /* ---- phones ---------------------------------------------------------------------- */
@@ -1314,6 +1783,11 @@
     .stff-brand,
     .stff-bar-info:not(:has(.fa-spinner)) {
         display: none;
+    }
+
+    .stff-bar #stff_topic {
+        order: 10;
+        flex-basis: 100%;
     }
 
     .stff-bar {
@@ -1348,9 +1822,23 @@
         height: 72px;
     }
 
+    .stff-jr-left,
     .stff-jr-cover {
-        width: 72px;
-        height: 100px;
+        width: 104px;
+    }
+
+    .stff-jr-cover {
+        height: 160px;
+    }
+
+    .stff-wchapter,
+    .stff-wcomments {
+        margin: 6px 0 0;
+        padding: 14px 14px;
+    }
+
+    .stff-wtools {
+        margin: 10px 10px;
     }
 
     .stff-px-date {
