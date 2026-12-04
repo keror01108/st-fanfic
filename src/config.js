@@ -80,7 +80,14 @@ export const SITES = {
     postype: { name: 'Postype (포스타입)', label: '포스타입', lang: 'Korean', code: 'ko', unit: 'characters' },
     pixiv: { name: 'pixiv novels (pixiv小説)', label: 'pixiv', lang: 'Japanese', code: 'ja', unit: 'characters' },
     joara: { name: 'Joara (조아라)', label: '조아라', lang: 'Korean', code: 'ko', unit: 'characters' },
+    pictbland: { name: 'pictBLand (ピクブラ)', label: 'pictBLand', lang: 'Japanese', code: 'ja', unit: 'characters' },
 };
+
+/** Sites where most works are locked with a password (the model makes one, with its hint, for every work). */
+export const LOCK_SITES = new Set(['pictbland']);
+/** Share of works locked on those sites, and of works for followers only (shown, never enforced). */
+export const LOCK_SHARE = 0.7;
+export const FOLLOWERS_SHARE = { pictbland: 0.35 };
 
 export const MODES = {
     work: { label: '작품 모드', hint: '채팅을 가상의 작품으로 보고, 그 작품의 팬들이 쓴 팬픽' },
@@ -218,6 +225,19 @@ Treat the story in <story_context> as real events that happen in a real world. {
 - "genre" is one of 로맨스, 로맨스판타지, 판타지, 현대판타지, 무협, BL, 라이트노벨, 드라마 (pick what fits). Tags are keywords like 빙의, 회귀, 환생, 책빙의, 원작비틀기, 구원서사, 후회물, 착각계, 성장물.
 - Authors use pen names. Length counts characters.`,
 
+    site_pictbland: `pictBLand (ピクブラ), a Japanese illustration and novel SNS where fans post quietly: many works are for followers only or behind a password, and authors keep away from search and from people outside the fandom.
+- In REAL WORLD mode most works here are ナマモノ ("nmmn": real-person fiction about people of this world — celebrities, idols, actors, streamers, athletes and so on). nmmn authors hide names: real people appear only as romanized initials or fan nicknames (for example "srng", "ckne", "hnnm"), never by full name in titles, captions or tags. Captions carry nmmn notes such as "※nmmn", "※ご本人様とは一切関係ありません", "※相互以外の方の閲覧はご遠慮ください", "※検索避けのため伏せ字", and the first tag is "nmmn".
+- In FANDOM mode the works are ordinary fan fiction of the work, written in this site's quiet style.
+- Titles are short. The caption (the summary) is a short note from the author: what the work is (a pairing, a point of view such as "srng視点", an AU), warnings, "閲覧する前に" requests, update notes.
+- Tags are few hashtags without spaces (2 to 6): "nmmn" or the fandom, the pairing in initials, and a word or two (女体化, 年齢操作, 死ネタ…).
+- Long works form a series ("series" is the series name). Authors use short handles (for example ずきち, 米びつ, ゆるり). Length counts characters (字).`,
+
+    password_rule: `PASSWORDS: on this site most authors lock their works with a password that only fans who know the source can work out. For EVERY work give:
+- "password": the answer, short (usually 2 to 12 characters) and exact: half-width letters and/or digits (most common), or a short word in kana. Base it on one concrete fact from <story_context>: a character's birthday ("0214"), age, height, a name, surname or nickname in romaji, a pairing's initials in the order fans use, the date or a number from an event, a place, an item, a recurring word.
+- "pass_hint": the hint the author shows next to the password box, short, in the same language as the listing's title and summary, in the site's style. It says which fact is asked for and in what form, never the answer itself (for example "右の誕生日4桁", "攻めの名前 ローマ字小文字", "二人が出会った場所 ひらがな", "CP英字 左右"). The answer must follow unambiguously from the hint and the story.
+- "password_alts": the same answer as a reader may rightly write it in other languages, so that it can be solved in the language of the story in <story_context> and in the language of this listing: a name as the story spells it, a word or a place translated, kana or kanji for a romaji answer. Each is a complete answer on its own. [] when the answer reads the same in every language (digits, initials).
+- Vary the kinds of passwords across the works. In REAL WORLD mode use only facts the author could know (public ones).`,
+
     format: `OUTPUT FORMAT: Return ONLY a JSON object, with no code fences and no commentary, matching:
 {
   "fandom": "",
@@ -241,6 +261,7 @@ Treat the story in <story_context> as real events that happen in a real world. {
       "status": "complete",
       "length": 0,
       "paid": false,
+      "password": "", "password_alts": [], "pass_hint": "", "pass_hint_tr": "",
       "popularity": 3
     }
   ]
@@ -255,6 +276,7 @@ Field rules:
 - "status": "complete", "ongoing" (still updating) or "abandoned" (unfinished and not updated for a long time).
 - "length": total length posted so far, in the site's unit ({{unit}}), as a plain integer.
 - "series": the series or collection name, or "". "genre": Joara only, else "". "paid": Postype only, else false.
+- "password", "password_alts" and "pass_hint": only where the site guide asks for them, else "" and []. "pass_hint_tr": see the language rules, else "".
 - "popularity": 1 (barely noticed) to 5 (one of the most popular works of the fandom).
 Escape double quotes inside strings.`,
 
@@ -277,7 +299,7 @@ Phrases: {{list}}`,
     language_native: `Write titles, summaries, tags, series names and author names in {{language}}, the way {{site}} users write them.`,
     language_fixed: `Write titles, summaries, tags, series names and the fandom, relationship and character names in {{language}}, keeping {{site}}'s conventions naturally adapted into {{language}}. Use only {{language}}; personal names and brand names may stay as they are. Author names may use any script a {{language}}-speaking user would pick.`,
     language_foreign: `This is a {{language}}-localized version of {{site}}, whose users normally write in {{native}}. The site guide's example tags and phrases are written in {{native}} — never copy them; use natural {{language}} equivalents with the same meaning.`,
-    translation_same: `ALSO fill "title_tr" and "summary_tr" with natural {{translation}} translations, and "tags_tr" with the {{translation}} translation of each tag (same order and number as "tags"). Leave a field empty ("" or []) when the original is already in {{translation}}.`,
+    translation_same: `ALSO fill "title_tr" and "summary_tr" with natural {{translation}} translations, "pass_hint_tr" with the translation of "pass_hint" (when there is one), and "tags_tr" with the {{translation}} translation of each tag (same order and number as "tags"). Leave a field empty ("" or []) when the original is already in {{translation}}.`,
     translate_system: `You are a professional translator of fandom and web fiction text.`,
     tail: '',
     reasoning_min: `Answer right away. Do not think out loud, do not write a reasoning, analysis or <think> section, and do not plan step by step before answering — output only what is asked for.`,
@@ -317,6 +339,7 @@ Build on the work's premise, tags and summary, the canon in <canon>, and the use
     comments_postype: `Postype comments (댓글): casual, warm Korean such as 작가님 너무 좋아요ㅠㅠ, 다음 편 기다릴게요, heart emoji; the author replies with thanks.`,
     comments_pixiv: `pixiv comments (コメント): short, polite, gushing Japanese such as 素敵なお話をありがとうございます！, 続きを楽しみにしています; sometimes only a stamp, written as (stamp: …); the author replies.`,
     comments_joara: `Joara comments (코멘트): Korean web novel reader comments such as 작가님 건필하세요, 잘 보고 갑니다, 다음 화 기대돼요, typo reports and reactions to the plot; the author sometimes replies.`,
+    comments_pictbland: `pictBLand comments (コメント): only the author and the commenter can see a comment, so they read like private letters to the author — polite, warm Japanese impressions and thanks (素敵なお話をありがとうございました, 〇〇さんの書く二人が大好きです), favorite moments, sometimes long; the author replies politely to some.`,
     comments_format: `OUTPUT FORMAT: Return ONLY a JSON object, with no code fences and no commentary:
 {"comments": [{"author": "", "body": "use \\n for line breaks", "body_tr": "", "reply_to": -1, "time": ""}]}
 "reply_to" is the number N of the comment [cN] this one replies to, or -1 for a new comment. The new comments are numbered after the existing ones (the first new one is [c{{next}}]). "time" is a relative time written the way {{site}} shows it. {{tr_rule}} Escape double quotes inside strings.`,
@@ -342,6 +365,8 @@ export const PROMPT_LABELS = {
     site_postype: '사이트 · 포스타입',
     site_pixiv: '사이트 · pixiv',
     site_joara: '사이트 · 조아라',
+    site_pictbland: '사이트 · pictBLand',
+    password_rule: '사이트 · pictBLand 비밀번호와 힌트',
     format: '목록 · 출력 형식 (고치면 결과를 못 읽을 수 있어요)',
     mention_char: '현실 모드 언급 범위 · 캐릭터만 언급',
     mention_npc: '현실 모드 언급 범위 · 주변 인물도 언급',
@@ -384,5 +409,6 @@ export const PROMPT_LABELS = {
     comments_postype: '댓글 · 포스타입',
     comments_pixiv: '댓글 · pixiv',
     comments_joara: '댓글 · 조아라',
+    comments_pictbland: '댓글 · pictBLand',
     comments_format: '댓글 · 출력 형식 (고치면 결과를 못 읽을 수 있어요)',
 };

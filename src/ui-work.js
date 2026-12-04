@@ -11,6 +11,7 @@ import {
     fmtBytes,
     getChatStore,
     hasText,
+    isLocked,
     nextPart,
     outlineHasChars,
     STATUS_LABEL,
@@ -20,7 +21,7 @@ import {
     workSize,
 } from './store.js';
 import { busy } from './generate.js';
-import { coverStyle, num, renderAo3, SITE_CARDS, SITE_WORDS, siteTop } from './sites.js';
+import { coverStyle, num, renderAo3, SITE_CARDS, SITE_END, SITE_FOOT, SITE_GATES, SITE_WORDS, siteTop } from './sites.js';
 import { commentEditorHtml, isEditing, partEditorHtml, rememberFocus, restoreFocus } from './ui-edit.js';
 
 // ---------------------------------------------------------------------------
@@ -99,7 +100,10 @@ function workBriefHtml(f) {
     const b = busy?.ficId === f.id;
     return `<p class="stff-whint">채팅·기억·월드 인포를 이 작품에 필요한 만큼만 한 번 정리해 두고, 개요·본문을 만들 때마다 이걸 써요. 직접 고쳐도 돼요.</p>
         <textarea data-w="brief" ${lockAttr(f)} ${maxAttr('brief')} rows="6" placeholder="아직 없어요. 개요나 본문을 처음 만들 때 자동으로 만들어져요.">${esc(w.brief)}</textarea>
-        <div class="stff-wrow"><button class="stff-btn" data-act="w-brief" ${busy ? 'disabled' : ''}>${b && busy.what === 'brief' ? '<i class="fa-solid fa-spinner fa-spin"></i> ' : ''}${w.brief.trim() ? '다시 만들기' : '지금 만들기'}</button></div>`;
+        <div class="stff-wrow">
+            ${w.brief.trim() ? '<button class="stff-btn" data-act="w-brief-view"><i class="fa-solid fa-expand"></i> 전체 보기</button>' : ''}
+            <button class="stff-btn" data-act="w-brief" ${busy ? 'disabled' : ''}>${b && busy.what === 'brief' ? '<i class="fa-solid fa-spinner fa-spin"></i> ' : ''}${w.brief.trim() ? '다시 만들기' : '지금 만들기'}</button>
+        </div>`;
 }
 
 function workOutlineHtml(f) {
@@ -119,9 +123,32 @@ function workOutlineHtml(f) {
         <label class="stff-check stff-wcheck"><input type="checkbox" data-w="aiChars" ${lock} ${w.setup.aiChars ? 'checked' : ''}><span>개요를 만들 때 화별 글자 수도 AI가 정하기</span></label>
         <p class="stff-whint">켜면 AI가 목록에 나온 분량${per ? `(${per})` : ''}과 작품 소개를 보고 화마다 글자 수를 정해요. 조용한 화는 짧게, 중요한 화는 길게 나눠요. 정한 글자 수는 위의 칸에서 고칠 수 있고, 비워 둔 화는 회별 분량을 써요.</p>
         <div class="stff-wrow">
+            ${w.outline.length ? '<button class="stff-btn" data-act="w-outline-view"><i class="fa-solid fa-expand"></i> 전체 보기</button>' : ''}
             <button class="stff-btn" data-act="w-outline" ${busy ? 'disabled' : ''}>${w.outline.length ? '개요 다시 만들기' : '개요 만들기'}</button>
             ${canAdd ? `<button class="stff-btn" data-act="w-outline-add" ${busy ? 'disabled' : ''}>다음 화 개요 추가</button>` : ''}
         </div>`;
+}
+
+// ---- 전체 보기 (the canon brief / outline in a large reading popup) ------------------------
+const readText = (t) => `<div class="stff-read-text">${esc(String(t ?? '').trim())}</div>`;
+
+/** The canon brief as it is now (also what is being typed in its box). */
+export function briefReadHtml(f) {
+    return readText(f.work.brief);
+}
+
+/** Every chapter of the outline: its title (and translation), what happens in it and its length when one is set. */
+export function outlineReadHtml(f) {
+    const words = SITE_WORDS[f.site];
+    return f.work.outline.map((c, i) => {
+        const chars = chapterCharsValue(c.chars);
+        return `<section class="stff-read-ch">
+            <h4>${esc(words.chapter(i + 1))}${c.title ? `: ${esc(c.title)}` : ''}</h4>
+            ${c.title_tr ? `<p class="stff-read-sub">${esc(c.title_tr)}</p>` : ''}
+            ${String(c.plan ?? '').trim() ? readText(c.plan) : '<p class="stff-read-sub">(적힌 내용 없음)</p>'}
+            ${chars ? `<p class="stff-read-sub">글자 수 ${num(chars)}자</p>` : ''}
+        </section>`;
+    }).join('');
 }
 
 function workDataHtml(f) {
@@ -234,8 +261,11 @@ function workLowerHtml(f) {
             ${status}
             ${textCtl}
         </div>
-        ${commentsHtml}`;
+        ${ch.parts.length ? SITE_FOOT[f.site]?.(f) ?? '' : ''}
+        ${commentsHtml}
+        ${SITE_END[f.site]?.(f) ?? ''}`;
 }
+
 
 export function renderWork() {
     const body = $id('stff_body');
@@ -244,6 +274,24 @@ export function renderWork() {
     if (!f) { ui.view = 'list'; hooks.renderAll(); return; }
     const w = workOf(f);
     const top = body.scrollTop;
+    if (isLocked(f) && SITE_GATES[f.site]) {
+        // the work asks for its password first (what was typed survives a redraw)
+        const typed = $id('stff_pass');
+        const keep = typed ? { value: typed.value, type: typed.type, focused: document.activeElement === typed, msg: $id('stff_pass_msg')?.textContent ?? '' } : null;
+        body.innerHTML = `<div class="stff-page stff-site-${f.site}"><div class="stff-work">${siteTop(f.site, getChatStore(), f)}${SITE_GATES[f.site](f)}</div></div>`;
+        body.scrollTop = top;
+        const box = $id('stff_pass');
+        if (keep && box) {
+            box.value = keep.value;
+            box.type = keep.type;
+            const show = body.querySelector('[data-act="w-pass-show"]');
+            if (show && keep.type === 'text') { show.textContent = '非表示'; show.setAttribute('aria-pressed', 'true'); }
+            const msg = $id('stff_pass_msg');
+            if (msg) msg.textContent = keep.msg;
+            if (keep.focused) box.focus({ preventScroll: true });
+        }
+        return;
+    }
     const focus = rememberFocus(body);
     body.innerHTML = `<div class="stff-page stff-site-${f.site}"><div class="stff-work">
         ${siteTop(f.site, getChatStore(), f)}

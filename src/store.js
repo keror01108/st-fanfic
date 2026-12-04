@@ -10,7 +10,7 @@
 // stff-<store>-<work id>-<n>.json, read only when that work is opened. Nothing is read until the panel is used in a
 // chat, and a save only writes the files that changed — writing a part rewrites one chapter, not the whole work.
 // A branch of a chat starts with its own copy of the data (made the first time the panel is used in it).
-import { MODULE, SITES } from './config.js';
+import { LOCK_SITES, MODULE, SITES } from './config.js';
 import {
     capCount,
     capText,
@@ -1161,6 +1161,308 @@ export async function discardLocalCopy(copy) {
     if (copy?.name) await dropLocalCopy(copy.name);
 }
 
+// ---- data of chats that are gone (설정 → 저장·백업 → 지운 채팅의 팬픽 데이터) -------------------------
+// A chat deleted without deleting its fanfic data first leaves the files on the server. Whether a chat still uses some
+// data is told by the pointers inside the chat files, not by the chat name the files keep: a renamed chat, a chat of a
+// renamed character and a branch or a copy that was never opened all still point to their data. SillyTavern lists the
+// user files only in its Data Maid report (the "unused files" it shows), which holds every file of ours.
+const OUR_FILE = /^stff-([a-z0-9_]+)(?:-([a-z0-9_]+)(?:-\d+)?)?\.json$/i;
+const RECENT_MS = 10 * 60 * 1000;   // changed this recently: may be data being made right now in another tab or device
+const storeOfFile = (name) => OUR_FILE.exec(String(name ?? ''))?.[1] ?? null;
+const workOfFile = (name) => OUR_FILE.exec(String(name ?? ''))?.[2] ?? null;
+
+/** Every file of ours on the server, by data (store id), with the server's clock. */
+async function serverFiles() {
+    const res = await fetch('/api/data-maid/report', { method: 'POST', headers: ctx().getRequestHeaders(), body: '{}' });
+    if (!res.ok) throw new Error(`서버의 파일 목록을 받지 못했어요 (HTTP ${res.status}).`);
+    const json = await res.json();
+    // the report waits on the server for Data Maid's own clean-up until it is let go
+    if (json?.token) postBackend('/api/data-maid/finalize', { token: json.token }).catch(() => {});
+    if (!Array.isArray(json?.report?.files)) throw new Error('서버의 파일 목록을 읽지 못했어요.');
+    const stores = new Map();
+    for (const x of json.report.files) {
+        const id = storeOfFile(x?.name);
+        if (!id) continue;   // not a name we give: never touched
+        if (!stores.has(id)) stores.set(id, []);
+        stores.get(id).push({ name: x.name, size: Number(x.size) || 0, mtime: Number(x.mtime) || 0 });
+    }
+    const loose = {
+        chats: Array.isArray(json.report.chats) ? json.report.chats : [],
+        groupChats: Array.isArray(json.report.groupChats) ? json.report.groupChats : [],
+    };
+    return { stores, loose, now: Date.parse(res.headers?.get?.('Date') ?? '') || Date.now() };
+}
+
+/**
+ * Data the chat files on the server point to: every chat, and chat files left without their character or group (a
+ * character deleted with its chats kept: they come back with it).
+ */
+async function pointedStores(loose = { chats: [], groupChats: [] }) {
+    const pointed = new Set();
+    const add = (list) => {
+        if (!Array.isArray(list)) throw new Error('채팅 목록을 읽지 못했어요.');
+        for (const x of list) {
+            const p = x?.chat_metadata?.[MODULE];
+            if (p && typeof p === 'object' && p.store) pointed.add(String(p.store).replace(/[^\w-]/g, ''));
+        }
+    };
+    add(await postBackend('/api/chats/recent', { metadata: true }));
+    for (const folder of new Set(loose.chats.map(x => String(x?.parent ?? '')).filter(Boolean))) {
+        add(await postBackend('/api/characters/chats', { avatar_url: `${folder}.png`, metadata: true }));
+    }
+    // group chats SillyTavern's list leaves out: files no group lists, and a group's open chat missing from its list
+    const groupChats = new Set(loose.groupChats.map(x => String(x?.name ?? '').replace(/\.jsonl$/, '')).filter(Boolean));
+    for (const g of ctx().groups ?? []) if (g?.chat_id && !(g.chats ?? []).includes(g.chat_id)) groupChats.add(String(g.chat_id));
+    for (const id of groupChats) add((await postBackend('/api/chats/group/get', { id })).slice(0, 1));
+    return pointed;
+}
+
+/**
+ * Data this page holds that no chat file may point to yet: the open chat's, that of the chat a task is running for
+ * (`busyKey`), and data with changes not saved or whose pointer is not in its chat file yet. Data a finished task left
+ * in memory, saved with its pointer, is not counted (when its chat is deleted, it is gone like any other).
+ */
+const dataInMemory = (busyKey = null) => [...new Set([cache, kept, ...held.values()])].filter(c => c?.ready && !c.dead && c.storeId
+    && ((c === cache && c.key === chatKey()) || c.key === busyKey || c.timer || c.saving || c.failedAt || !c.pointed));
+
+/** The character (or group) a chat key names: { name, gone } (null when it names none). */
+function ownerOf(ownerKey) {
+    const who = ownerKey.slice(0, Math.max(0, ownerKey.indexOf('|')));
+    const x = ctx();
+    if (who.startsWith('g:')) {
+        const g = x.groups?.find(v => v.id === who.slice(2));
+        return { name: g?.name ?? '그룹', gone: !g };
+    }
+    if (who.length > 2 && who.startsWith('c:')) {
+        const ch = x.characters?.find(v => v.avatar === who.slice(2));
+        return { name: ch?.name ?? who.slice(2).replace(/\.png$/i, ''), gone: !ch };
+    }
+    return null;
+}
+
+/**
+ * Is the chat a chat key names still on the server? True when that can't be told. `asked`: the chat lists of the
+ * characters already asked for in this scan (one request per character).
+ */
+async function ownerChatThere(ownerKey, asked = new Map()) {
+    const bar = ownerKey.indexOf('|');
+    const who = ownerKey.slice(0, bar);
+    const id = ownerKey.slice(bar + 1);
+    if (who.startsWith('g:')) return !!ctx().groups?.find(g => g.id === who.slice(2))?.chats?.includes(id);
+    if (!who.startsWith('c:') || who.length <= 2) return true;
+    const avatar = who.slice(2);
+    if (!asked.has(avatar)) {
+        asked.set(avatar, (async () => {
+            try {
+                const res = await fetch('/api/characters/chats', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ avatar_url: avatar, simple: true }) });
+                return res.ok ? JSON.parse(await res.text()) : null;
+            } catch {
+                return null;
+            }
+        })());
+    }
+    const list = await asked.get(avatar);
+    if (list?.error === true) return false;   // that character has no chats folder any more
+    return !Array.isArray(list) || list.some(v => String(v?.file_name ?? '').replace(/\.jsonl$/, '') === id);
+}
+
+const BROKEN = Symbol('broken file');
+const unreadable = (name) => new Error(`팬픽 데이터 파일(${name})을 지금 읽지 못해서 확인을 끝내지 못했어요. 아무것도 지우지 않았어요. 잠시 뒤 다시 해 주세요.`);
+
+/**
+ * One look at the server: which data stays and which no chat uses any more (see findOrphanData). `deleting`: when
+ * set, the data the user is about to delete (id → as it was shown); everything else, and anything of it that changed
+ * since it was shown, stays — and so does what it names. Resolves with { offered, deletable, recent }: offered = the
+ * data a list would show now, deletable = ids of the data in `deleting` that may go.
+ */
+async function scanData(step, busyKey, deleting = null) {
+    step('서버의 팬픽 파일을 찾는 중');
+    const { stores, loose, now } = await serverFiles();
+    if (!stores.size) return { offered: [], deletable: [], recent: 0 };
+    const listed = new Set([...stores.values()].flat().map(x => x.name));   // every file of ours there is
+    step('채팅이 쓰는 팬픽 데이터를 확인하는 중');
+    const pointed = await pointedStores(loose);
+    const mem = new Map(dataInMemory(busyKey).map(c => [c.storeId, c]));
+
+    // a file that is there but can't be read now (gone a moment, the server busy…): what it says can't be told, and
+    // nothing is deleted on a guess
+    const lists = new Map();   // store id → its list file (null: it has none)
+    const readList = async (id) => {
+        if (!lists.has(id)) {
+            const name = listFileName(id);
+            let file = null;
+            if (listed.has(name)) {
+                const text = await readTextFile(name);
+                if (text === null) throw unreadable(name);
+                try { file = JSON.parse(text); } catch { file = BROKEN; }
+            }
+            lists.set(id, file);
+        }
+        return lists.get(id);
+    };
+    const heads = new Map();   // a work's own file → the chapter files it names
+    const readHead = async (name) => {
+        if (!heads.has(name)) {
+            let names = [];
+            if (listed.has(name)) {   // a work whose own file is not there at all names no chapters
+                const text = await readTextFile(name);
+                if (text === null) throw unreadable(name);
+                let head;
+                try { head = JSON.parse(text); } catch { throw new Error(`팬픽 데이터 파일(${name})이 깨져서, 그 작품이 쓰는 파일을 확인하지 못했어요.`); }
+                names = Array.isArray(head?.work?.chapterFiles) ? head.work.chapterFiles.map(x => String(x ?? '')) : [];
+            }
+            heads.set(name, names);
+        }
+        return heads.get(name);
+    };
+
+    // 1. data that stays for its own sake: a chat file points to it or this page holds it, it changed a moment ago,
+    //    or the chat it was made for is still there (its pointer was lost somehow)
+    const keep = new Set([...pointed, ...mem.keys()]);
+    const info = new Map();   // the rest: store id → { files, newest, file, ownerKey }
+    let recent = 0;
+    const asked = new Map();
+    await inBatches([...stores.keys()].filter(id => !keep.has(id)), 4, async (id) => {
+        const files = stores.get(id);
+        const newest = Math.max(0, ...files.map(x => x.mtime));
+        if (now - newest < RECENT_MS) { recent++; keep.add(id); return; }
+        const file = await readList(id);
+        const ownerKey = file && file !== BROKEN ? String(file.ownerKey ?? '') : '';
+        if (ownerKey && await ownerChatThere(ownerKey, asked)) { keep.add(id); return; }
+        info.set(id, { files, newest, file: file === BROKEN ? null : file, ownerKey });
+    });
+
+    // 2. what the data that stays names stays too (and what that names, and so on)
+    step('다른 채팅의 팬픽 목록을 확인하는 중');
+    const candWorks = new Set([...info.values()].flatMap(x => x.files.map(f => workOfFile(f.name))).filter(Boolean));
+    const protect = async (start) => {
+        const kept = new Set(start);
+        const queue = [...kept];
+        const done = new Set();
+        const named = (name) => {
+            const id = storeOfFile(name);
+            if (id && !kept.has(id)) { kept.add(id); queue.push(id); }
+        };
+        while (queue.length) {
+            const batch = queue.splice(0, 6).filter(id => !done.has(id));
+            batch.forEach(id => done.add(id));
+            await Promise.all(batch.map(async (id) => {
+                let fics = [];
+                const c = mem.get(id);
+                if (c) {
+                    for (const name of c.missing.values()) named(name);
+                    fics = allFics(c.store);
+                } else {
+                    const file = await readList(id);
+                    if (file === BROKEN) throw new Error(`팬픽 데이터 파일(${listFileName(id)})이 깨져서, 그 데이터가 쓰는 파일을 확인하지 못했어요.`);
+                    if (file) fics = allFics(normalizeStore(file));
+                }
+                const own = [];
+                for (const f of fics) {
+                    if (!f?.workFile) continue;
+                    named(f.workFile);
+                    if (candWorks.has(f.id)) own.push(f.workFile);   // a copy of a work some candidate has: its chapters may be that one's
+                }
+                await inBatches(own, 6, async (name) => { for (const ch of await readHead(name)) named(ch); });
+            }));
+        }
+        return kept;
+    };
+    const kept = await protect(keep);
+    const offered = [];
+    for (const [id, x] of info) {
+        if (kept.has(id)) continue;
+        const fics = x.file ? allFics(normalizeStore(x.file)) : [];
+        offered.push({
+            id,
+            files: x.files.map(f => f.name),
+            parts: x.files.map(f => ({ name: f.name, size: f.size, mtime: f.mtime })),   // each file (for what is left after a partial delete)
+            bytes: x.files.reduce((a, f) => a + f.size, 0),
+            mtime: x.newest,
+            chat: x.ownerKey ? x.ownerKey.slice(x.ownerKey.indexOf('|') + 1) : String(x.file?.chatId ?? ''),
+            owner: x.ownerKey ? ownerOf(x.ownerKey) : null,
+            titles: fics.map(f => String(f.title ?? '').trim()).filter(Boolean),
+            count: x.file ? fics.length : new Set(x.files.map(f => workOfFile(f.name)).filter(Boolean)).size,
+        });
+    }
+    offered.sort((a, b) => b.mtime - a.mtime);
+    if (!deleting) return { offered, deletable: [], recent };
+
+    // 3. deleting: what the user leaves (unchecked, or not shown at all) stays, as does whatever changed since it was
+    //    shown (other files, or a file written since) — and what they name stays with them
+    const unchanged = (x) => {
+        const was = deleting.get(x.id);
+        return !!was && was.mtime === x.mtime && was.files.length === x.files.length && x.files.every(n => was.files.includes(n));
+    };
+    const going = new Set(offered.filter(unchanged).map(x => x.id));
+    const stays = await protect([...kept, ...offered.filter(x => !going.has(x.id)).map(x => x.id)]);
+    return { offered, deletable: [...going].filter(id => !stays.has(id)), recent };
+}
+
+/**
+ * Data no chat uses any more, offered for deleting. First every piece of data that stays is settled: data a chat file
+ * points to or this page holds, data changed in the last minutes, and data whose own chat is still on the server (it
+ * lost its pointer). Then whatever the data that stays still names stays too, as far as it goes: works' own files and
+ * the chapter files their own files name (a branch whose copy was not finished keeps naming the files of the chat it
+ * was made from, see adoptOrCopy). The rest is offered. A file that is there but can't be read stops the whole look.
+ * `step` is told what it does; `busyKey`: the chat a task is running for. Resolves with { items: [{ id, files, bytes,
+ * mtime, chat, owner, titles, count }], recent } (recent: data left out for now because it changed a moment ago).
+ */
+export async function findOrphanData(step = () => {}, busyKey = null) {
+    const r = await scanData(step, busyKey);
+    return { items: r.offered, recent: r.recent };
+}
+
+/** Runs `fn` while holding the save locks of all these data (a save of any of them in another tab of this browser waits). */
+function withSaveLocks(ids, fn) {
+    if (!ids.length) return fn();
+    return withSaveLock(ids[0], () => withSaveLocks(ids.slice(1), fn));
+}
+
+/**
+ * Deletes the files of data found by findOrphanData (`items`: the ones the user picked, as they were shown). Right
+ * before, while holding the save locks of that data, the whole look runs again: what is no longer offered, what changed
+ * since it was shown, and what anything left in place (also the data the user did not pick) still names is left alone.
+ * Resolves with { removed, failed, done, partial, stayed, left, recent } (done: ids of the picked data deleted whole;
+ * partial: deleted in part (some files could not be); stayed: not deleted whole; left and recent: the list as it is
+ * now, without what was deleted).
+ */
+export async function deleteOrphanData(items, busyKey = null, step = () => {}) {
+    const ids = [...new Set(items.map(x => x.id))].sort();
+    return withSaveLocks(ids, async () => {
+        const fresh = await scanData(step, busyKey, new Map(items.map(x => [x.id, x])));
+        const go = new Set(fresh.deletable);
+        const out = { removed: 0, failed: 0, done: [], partial: [], stayed: [], left: [], recent: fresh.recent };
+        step('지우는 중');
+        const gone = new Map();   // id → files removed
+        for (const it of fresh.offered) {
+            if (!go.has(it.id)) continue;
+            const list = listFileName(it.id);
+            const names = it.files.filter(n => storeOfFile(n) === it.id);
+            const removed = new Set();
+            gone.set(it.id, removed);
+            let ok = true;
+            const remove = async (name) => {
+                if (await deleteFile(name)) { out.removed++; removed.add(name); } else { out.failed++; ok = false; }
+            };
+            // works and chapters first, the list last: what is left after a stop half-way is found again the next time
+            await inBatches(names.filter(n => n !== list), 6, remove);
+            if (ok && names.includes(list)) await remove(list);
+            if (ok) out.done.push(it.id); else out.partial.push(it.id);
+        }
+        out.stayed = ids.filter(id => !out.done.includes(id));
+        // the list as it is now: data deleted only in part shows the files it still has (so that it can be picked again
+        // as it is, once the server lets them go)
+        out.left = fresh.offered.filter(x => !out.done.includes(x.id)).map((x) => {
+            const removed = gone.get(x.id);
+            if (!removed?.size) return x;
+            const parts = x.parts.filter(f => !removed.has(f.name));
+            return { ...x, parts, files: parts.map(f => f.name), bytes: parts.reduce((a, f) => a + f.size, 0), mtime: Math.max(0, ...parts.map(f => f.mtime)) };
+        });
+        return out;
+    });
+}
+
 export function fmtBytes(n) {
     if (n < 1024) return `${n}B`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`;
@@ -1290,6 +1592,21 @@ export function normFic(o, site, mode, lang, trLang, { limited = true } = {}) {
         paid: o.paid === true || o.paid === 'true',
         popularity: clampInt(o.popularity, 1, 5, 3),
     };
+    if (LOCK_SITES.has(site)) {
+        // pictBLand: the password the work is locked with, the author's hint, and what the reader did
+        Object.assign(f, {
+            password: field(o.password, 'tag'),
+            // the same answer in other languages (the chat's, the listing's): any of them opens the work too
+            password_alts: strList(o.password_alts, limited ? ['tag', 'tags'] : null),
+            pass_hint: field(o.pass_hint, 'title'),
+            pass_hint_tr: field(o.pass_hint_tr, 'title'),
+            lock: o.lock === true,
+            unlocked: o.unlocked === true,
+            followers: o.followers === true,
+        });
+        if (!f.password) f.lock = false;   // nothing to open it with
+        f.password_alts = f.password_alts.filter(a => a !== f.password);
+    }
     if (!f.length) f.length = Math.round(chapters * (site === 'ao3' ? rnd(1500, 4000) : rnd(3000, 8000)));
     f.stats = makeStats(f);
     return f;
@@ -1463,8 +1780,23 @@ export function cleanWork(w) {
 // Edits by hand
 // ---------------------------------------------------------------------------
 /** A listing's fields as the listing editor shows them (tags one per line, "tag = translation"). */
+// ---- passwords (pictBLand) ---------------------------------------------------------------------
+/**
+ * Does what the reader typed open the work? The password or the same answer in another language (password_alts);
+ * full-/half-width forms, case and spaces are not told apart.
+ */
+export function passwordMatches(f, typed) {
+    const norm = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+    const t = norm(typed);
+    if (!norm(f?.password) || !t) return false;
+    return [f.password, ...(Array.isArray(f.password_alts) ? f.password_alts : [])].some(a => norm(a) === t);
+}
+
+/** Is the work shut until its password is given? */
+export const isLocked = (f) => !!(f?.lock && f.password && !f.unlocked);
+
 export function listingDraft(f) {
-    const hasTr = !!(f.title_tr || f.summary_tr || f.tags_tr?.some(Boolean));
+    const hasTr = !!(f.title_tr || f.summary_tr || f.pass_hint_tr || f.tags_tr?.some(Boolean));
     const d = {
         title: f.title ?? '',
         author: f.author ?? '',
@@ -1478,6 +1810,10 @@ export function listingDraft(f) {
         rating: f.rating ?? 'NR',
     };
     if (hasTr) Object.assign(d, { title_tr: f.title_tr ?? '', summary_tr: f.summary_tr ?? '' });
+    if (LOCK_SITES.has(f.site)) {
+        Object.assign(d, { password: f.password ?? '', password_alts: (f.password_alts ?? []).join(', '), pass_hint: f.pass_hint ?? '' });
+        if (hasTr) d.pass_hint_tr = f.pass_hint_tr ?? '';
+    }
     return d;
 }
 
@@ -1520,6 +1856,13 @@ export function editListing(f, d) {
     if (hasTr) {
         if (!same('title_tr')) f.title_tr = field(d.title_tr, 'title');
         if (!same('summary_tr')) f.summary_tr = capText(String(d.summary_tr ?? '').trim(), 'summary').trim();
+    }
+    if ('password' in d) {
+        if (!same('password')) f.password = field(d.password, 'tag');
+        if (!same('password_alts')) f.password_alts = strList(d.password_alts, ['tag', 'tags']).filter(a => a !== f.password);
+        if (!same('pass_hint')) f.pass_hint = field(d.pass_hint, 'title');
+        if ('pass_hint_tr' in d && !same('pass_hint_tr')) f.pass_hint_tr = field(d.pass_hint_tr, 'title');
+        if (!f.password) f.lock = false;   // nothing to open it with any more
     }
     return '';
 }

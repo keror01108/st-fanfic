@@ -26,6 +26,7 @@ export const ui = {
     editing: null,         // part / comment being edited on the work page: { kind, ficId, ci, ref, draft, orig }
     editFic: null,         // listing being edited (작품 정보 고치기 view): { id, back, draft, orig }
     drafts: new Map(),     // chat → { editing, editFic } with changes, kept when another chat was opened
+    orphan: null,          // 지운 채팅의 팬픽 데이터: { state: scanning|deleting|done|error, step, items, picked, recent, error }
 };
 export const listPages = new Map();     // 'site:mode' → page
 export const workSecOpen = new Set();

@@ -1,4 +1,4 @@
-// Site pages: AO3, LOFTER, Postype, pixiv and Joara looks of a list and of a work's header
+// Site pages: AO3, LOFTER, Postype, pixiv, Joara and pictBLand looks of a list and of a work's header
 import { SITES } from './config.js';
 import { esc, getSettings, hashStr, resolvedTranslation, truncate } from './core.js';
 import { ui } from './state.js';
@@ -17,6 +17,7 @@ export const SITE_WORDS = {
     postype: { chapter: (n) => `${n}화`, comments: '댓글', author: '작성자', none: '아직 댓글이 없어요' },
     pixiv: { chapter: (n) => `第${n}話`, comments: 'コメント', author: '作者', none: 'まだコメントはありません' },
     joara: { chapter: (n) => `${n}화`, comments: '코멘트', author: '작가', none: '아직 코멘트가 없어요' },
+    pictbland: { chapter: (n) => `第${n}話`, comments: 'コメント', author: '作者', none: 'まだコメントはありません。' },
 };
 
 export const num = (n) => Number(n || 0).toLocaleString('en-US');
@@ -37,6 +38,7 @@ function fmtDate(ts, style) {
         case 'ao3': return `${pad2(day)} ${MONTHS[m - 1]} ${y}`;
         case 'lofter': return y === new Date().getFullYear() ? `${pad2(m)}-${pad2(day)}` : `${y}-${pad2(m)}-${pad2(day)}`;
         case 'pixiv': return `${y}年${m}月${day}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+        case 'md': return y === new Date().getFullYear() ? `${pad2(m)}/${pad2(day)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : `${y}/${pad2(m)}/${pad2(day)}`;
         default: return `${y}.${pad2(m)}.${pad2(day)}`;
     }
 }
@@ -340,8 +342,143 @@ function joaraPage(fics, st, extra, total) {
     </div>`;
 }
 
-export const SITE_PAGES = { ao3: ao3Page, lofter: lofterPage, postype: postypePage, pixiv: pixivPage, joara: joaraPage };
-export const SITE_CARDS = { ao3: renderAo3, lofter: renderLofter, postype: renderPostype, pixiv: renderPixiv, joara: renderJoara };
+// ---- password form (pictBLand) ---------------------------------------------
+/**
+ * The box a locked work asks its password in. 답 보기 (the extension's own, in Korean) opens it with the answer shown,
+ * for a reader who is stuck.
+ */
+function passForm({ send, back = '', placeholder = '' }) {
+    return `<div class="stff-pass-box">
+            <input id="stff_pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(placeholder)}" aria-label="パスワード">
+            <button class="stff-pass-show" data-act="w-pass-show" aria-pressed="false">表示</button>
+        </div>
+        <p class="stff-pass-msg" id="stff_pass_msg" role="alert"></p>
+        <div class="stff-pass-btns">${send}${back}</div>
+        <button class="stff-pass-reveal" data-act="w-pass-reveal">막혔나요? 답 보기</button>`;
+}
+
+// ---- pictBLand (mobile look) ---------------------------------------------------
+const tagChips = (f, icon = false) => f.tags.map((_, i) => `<span>${icon ? '<i class="fa-solid fa-tag"></i> ' : '#'}${shownTag(f, i)}</span>`).join('');
+
+/** Works filed under the fandom (work mode) show it as their first tag. */
+function pbTagsHtml(f, icon = false) {
+    const lead = f.mode === 'work' && f.fandom && !f.tags.includes(f.fandom) ? `<span>${icon ? '<i class="fa-solid fa-tag"></i> ' : '#'}${esc(f.fandom)}</span>` : '';
+    return lead + tagChips(f, icon);
+}
+
+/** The picture of a list entry: the site's "Follower Only" / "Locked Works" covers, or a blurred book. */
+function pbThumb(f) {
+    const plain = hashStr(`${f.id}pb`) % 3 === 0;   // some authors keep their own cover anyway
+    if (f.followers && !plain) return '<div class="stff-pb-ph"><i class="fa-solid fa-user-lock"></i><b>Follower Only</b><small>フォロワー限定公開作品</small></div>';
+    if (f.lock && !plain) return '<div class="stff-pb-ph"><i class="fa-solid fa-lock"></i><b>Locked Works</b><small>この作品は作者によってロックがかけられています</small></div>';
+    return '<div class="stff-pb-ph blur"><i class="fa-solid fa-book-open"></i></div>';
+}
+
+function pbUser(f, big = false) {
+    return `<span class="stff-pb-user"><span class="stff-pb-av${big ? ' big' : ''}" style="${coverStyle({ title: f.author, author: 'b' })}"></span>${esc(f.author)}</span>`;
+}
+
+function renderPictbland(f, header = false) {
+    if (header) return pictblandHead(f);
+    return `<div class="stff-pb-item"${cardAttrs(f, header)}>
+        ${delBtn(f, header)}
+        <div class="stff-pb-row1">
+            <span class="stff-pb-type">小説</span>${f.lock ? '<span class="stff-pb-key">鍵付</span>' : ''}${f.followers ? '<span class="stff-pb-fol">フォロ限</span>' : ''}${writtenBadge(f, header)}
+            <span class="stff-pb-date">${fmtDate(f.stats.updated, 'md')}</span>
+        </div>
+        <div class="stff-pb-row2">
+            <div class="stff-pb-left">${pbThumb(f)}<div class="stff-pb-len">${num(f.length)}字</div></div>
+            <div class="stff-pb-main">
+                ${f.series ? `<div class="stff-pb-series"><i class="fa-solid fa-book"></i> ${esc(f.series)}</div>` : ''}
+                <div class="stff-pb-title">${shown(f, 'title')}</div>
+                ${f.summary ? `<div class="stff-pb-cap">${shown(f, 'summary', { block: true })}</div>` : ''}
+                <div class="stff-pb-tags">${pbTagsHtml(f)}</div>
+            </div>
+        </div>
+        <div class="stff-pb-row3">${pbUser(f)}<span class="stff-pb-sq"><i class="fa-regular fa-star"></i></span><span class="stff-pb-sq"><i class="fa-solid fa-arrow-up-right-from-square"></i></span></div>
+    </div>`;
+}
+
+/** The top of a novel's page (the work page's header). */
+function pictblandHead(f) {
+    return `<div class="stff-pb-novel">
+        ${delBtn(f, true)}
+        <div class="stff-pb-ntitle"><h2>${shown(f, 'title')}</h2><span class="stff-pb-round"><i class="fa-solid fa-info"></i></span><span class="stff-pb-round"><i class="fa-solid fa-ellipsis"></i></span></div>
+        ${pbUser(f, true)}
+        ${f.series ? `<div class="stff-pb-series"><i class="fa-solid fa-book"></i> ${esc(f.series)}</div>` : ''}
+        ${f.summary ? `<div class="stff-pb-ncap">${shown(f, 'summary', { block: true })}</div>` : ''}
+        <div class="stff-pb-chips">${pbTagsHtml(f, true)}</div>
+        <div class="stff-pb-nbtns"><span class="stff-pb-obtn"><i class="fa-regular fa-image"></i> 表紙を表示</span><span class="stff-pb-obtn"><i class="fa-solid fa-book-open"></i> 小説のみ表示</span></div>
+    </div>`;
+}
+
+function pictblandTop() {
+    return `<div class="stff-pb-top"><i class="fa-solid fa-bars"></i><span class="stff-pb-logo"><span><b>pict</b><b class="bl">BLand</b></span><small>illustration and novel SNS</small></span><i class="fa-solid fa-magnifying-glass"></i><i class="fa-regular fa-bell"></i></div>`;
+}
+
+function pictblandPage(fics, st, extra, total) {
+    const q = ui.selMode === 'real' ? 'nmmn' : (fandomName(st) || '小説');
+    // the tags used most by the works of this list
+    const counts = new Map();
+    for (const f of (st.lists.pictbland ?? []).filter(x => x.mode === ui.selMode)) for (const t of f.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+    const popular = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 9).map(([t]) => t);
+    return `<div class="stff-pb">
+        ${pictblandTop()}
+        <div class="stff-pb-head">
+            <div class="stff-pb-h1"><b>${esc(q)}の作品</b><span>${num(total)}件</span></div>
+            <div class="stff-pb-sorts">
+                <div class="stff-pb-seg"><span>人気順 <i class="fa-solid fa-circle-check"></i></span><span class="on">新着順</span></div>
+                <div class="stff-pb-seg"><span class="on">すべて</span><span>イラスト</span><span>小説</span></div>
+            </div>
+            <div class="stff-pb-obtn wide"><i class="fa-solid fa-sliders"></i> 絞り込み</div>
+            <div class="stff-pb-two"><span class="stff-pb-obtn"><i class="fa-solid fa-rss"></i> アンテナに登録</span><span class="stff-pb-obtn"><i class="fa-regular fa-eye-slash"></i> 除外に登録</span></div>
+            ${popular.length ? `<div class="stff-pb-poplabel">検索結果の人気タグ</div><div class="stff-pb-chips">${popular.map(t => `<span><i class="fa-solid fa-tag"></i> ${esc(t)}</span>`).join('')}</div>` : ''}
+        </div>
+        ${extra}
+        <div class="stff-pb-list">${fics.map(f => renderPictbland(f)).join('')}</div>
+    </div>`;
+}
+
+function pictblandGate(f) {
+    return `<div class="stff-pb-gate">
+        <h2>この作品にはパスワードが掛かっています</h2>
+        <p class="stff-pb-gnote">閲覧するにはパスワードを入力してください。(パスワードの内容に関するご質問は運営では受け付けておりません。投稿者に直接ご確認ください。)</p>
+        <div class="stff-pb-gcard">
+            <div class="stff-pb-gtitle">${shown(f, 'title')}</div>
+            <div class="stff-pb-chips">${pbTagsHtml(f)}</div>
+            ${f.summary ? `<div class="stff-pb-glabel">作品の説明</div><div class="stff-pb-gdesc">${shown(f, 'summary', { block: true })}</div>` : ''}
+            ${f.pass_hint ? `<div class="stff-pb-hint">${shown(f, 'pass_hint', { block: true })}</div>` : ''}
+            <label class="stff-pb-glabel" for="stff_pass">パスワード</label>
+            ${passForm({
+                send: '<button class="stff-pb-send" data-act="w-pass"><i class="fa-regular fa-paper-plane"></i> パスワード送信</button>',
+                back: '<button class="stff-pb-back" data-act="to-list"><i class="fa-solid fa-arrow-left"></i> 戻る</button>',
+            })}
+        </div>
+    </div>`;
+}
+
+/** Under the text of a chapter: ステキ！ (the site's like; how many is often kept private) */
+function pictblandFoot(f) {
+    const hidden = hashStr(`${f.id}suteki`) % 3 === 0;
+    return `<div class="stff-pb-suteki">
+        <div class="stff-pb-sbtns"><span class="stff-pb-sbtn main"><i class="fa-regular fa-heart"></i> ステキ！</span><span class="stff-pb-sbtn"><i class="fa-solid fa-lock"></i> 非公開ステキ</span><span class="stff-pb-sbtn sq"><i class="fa-regular fa-star"></i></span></div>
+        <p>${hidden ? 'ステキ数は非公開です' : `ステキ！ ${num(f.stats.likes)}`}</p>
+    </div>`;
+}
+
+/** After the comments: the author's card. */
+function pictblandEnd(f) {
+    const h = hashStr(`${f.author}pb`);
+    return `<div class="stff-pb-poster"><h4>投稿ユーザー</h4><div class="stff-pb-pcard">${pbUser(f, true)}<div class="stff-pb-pnums">投稿 <b>${num(5 + (h % 120))}</b>　フォロー <b>${num(20 + ((h >>> 7) % 400))}</b></div></div></div>`;
+}
+
+export const SITE_PAGES = { ao3: ao3Page, lofter: lofterPage, postype: postypePage, pixiv: pixivPage, joara: joaraPage, pictbland: pictblandPage };
+export const SITE_CARDS = { ao3: renderAo3, lofter: renderLofter, postype: renderPostype, pixiv: renderPixiv, joara: renderJoara, pictbland: renderPictbland };
+/** A locked work's page (it asks for the password). */
+export const SITE_GATES = { pictbland: pictblandGate };
+/** Under a chapter's text / after its comments, where a site has something there. */
+export const SITE_FOOT = { pictbland: pictblandFoot };
+export const SITE_END = { pictbland: pictblandEnd };
 
 export function siteTop(site, st, f) {
     switch (site) {
@@ -349,6 +486,7 @@ export function siteTop(site, st, f) {
         case 'lofter': return lofterTop(st);
         case 'postype': return postypeTop(st);
         case 'pixiv': return pixivTop(st);
+        case 'pictbland': return pictblandTop();
         default: return joaraTop(st, f?.title);
     }
 }

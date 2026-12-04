@@ -50,6 +50,7 @@ export function workMarkdown(f) {
         f.relationships?.length ? `- 관계: ${f.relationships.join(', ')}` : '',
         f.characters?.length ? `- 등장인물: ${f.characters.join(', ')}` : '',
         f.tags?.length ? `- 태그: ${f.tags.join(', ')}` : '',
+        f.password ? `- 비밀번호: ${[f.password, ...(f.password_alts ?? [])].join(' / ')}${f.pass_hint ? ` (힌트: ${f.pass_hint})` : ''}` : '',
     ].filter(Boolean).join('\n'));
     if (f.summary) out.push('', quote(f.summary));
     if (f.summary_tr && f.summary_tr !== f.summary) out.push('', quote(f.summary_tr));

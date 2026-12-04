@@ -1,5 +1,15 @@
 // Generation: request pieces, tasks (one at a time, can be stopped), listings, works, comments, translation
-import { LANG_LABEL, langCode, MODULE, SAFETY_RULE, sameLanguage, SITES } from './config.js';
+import {
+    FOLLOWERS_SHARE,
+    LANG_LABEL,
+    langCode,
+    LOCK_SHARE,
+    LOCK_SITES,
+    MODULE,
+    SAFETY_RULE,
+    sameLanguage,
+    SITES,
+} from './config.js';
 import {
     capText,
     chatKey,
@@ -344,7 +354,7 @@ async function buildListRequest(site, mode, count, topic) {
     const messages = await assembleMessages('system_list', vars, [
         `<story_context>\n${story}\n</story_context>`,
         `<task>\n${modeText}\n\n${P('task', vars)}\n</task>`,
-        `<site_style>\n${P(`site_${site}`, vars)}\n</site_style>`,
+        `<site_style>\n${P(`site_${site}`, vars)}${LOCK_SITES.has(site) ? `\n${P('password_rule', vars)}` : ''}\n</site_style>`,
         existing.length ? `<already_listed>\n${P('existing', vars)}\n${existing.join('\n')}\n</already_listed>` : '',
         topic ? `<user_request>\n${P('topic', { ...vars, topic })}\n</user_request>` : '',
         `<language>\n${languageBlock(site, lang, translation, sameCall)}\n</language>`,
@@ -381,6 +391,7 @@ export function generateList() {
             if (req.translation && (noNeed || (req.sameCall && translatedInReply(o) && tagsDone))) f.trLang = req.translation;
             return f;
         }).filter(f => f.title);
+        if (LOCK_SITES.has(site)) lockSome(made, site);
         const st = taskStore();
         const fandom = String(json?.fandom ?? '').trim();
         if (mode === 'work' && !st.fandom && fandom) st.fandom = capText(fandom, 'fandom');
@@ -397,6 +408,21 @@ export function generateList() {
 }
 
 /**
+ * Most works of pictBLand are locked, some are for followers only. Which ones is decided here, not by the
+ * model: of the works that got a password, that share of every list made (picked at random) is locked.
+ */
+function lockSome(fics, site) {
+    const withPass = fics.filter(f => f.password);
+    for (let i = withPass.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [withPass[i], withPass[j]] = [withPass[j], withPass[i]];
+    }
+    const n = Math.round(withPass.length * LOCK_SHARE);
+    withPass.forEach((f, i) => { f.lock = i < n; });
+    for (const f of fics) f.followers = Math.random() < (FOLLOWERS_SHARE[site] ?? 0);
+}
+
+/**
  * Did a listing in the reply come with every translation field: the title's, the summary's (when it has one) and one
  * tag translation per tag? (An empty field is allowed: the prompt asks for that when the original already is in the
  * reading language.) A listing missing any of them stays untranslated and shows up in 번역 N.
@@ -404,6 +430,7 @@ export function generateList() {
 function translatedInReply(o) {
     if (!o || typeof o.title_tr !== 'string') return false;
     if (String(o.summary ?? '').trim() && typeof o.summary_tr !== 'string') return false;
+    if (String(o.pass_hint ?? '').trim() && typeof o.pass_hint_tr !== 'string') return false;
     const tags = Array.isArray(o.tags) ? o.tags : (typeof o.tags === 'string' && o.tags.trim() ? o.tags.split(/[,，、]/) : []);
     if (tags.length && (!Array.isArray(o.tags_tr) || o.tags_tr.length !== tags.length)) return false;
     return true;
@@ -446,6 +473,7 @@ async function translateFicFields(fics, translation, signal, same) {
         for (const f of batch) {
             texts.push(f.title); where.push([f, 'title']);
             if (f.summary) { texts.push(f.summary); where.push([f, 'summary']); }
+            if (f.pass_hint) { texts.push(f.pass_hint); where.push([f, 'pass_hint']); }
             f.tags.forEach((t, k) => { texts.push(t); where.push([f, 'tag', k]); });
         }
         const tr = await translateTexts(texts, translation, signal);
@@ -457,6 +485,7 @@ async function translateFicFields(fics, translation, signal, same) {
             const t = tr[n];
             if (field === 'title') f.title_tr = capText(t, 'title');
             else if (field === 'summary') f.summary_tr = capText(t, 'summary');
+            else if (field === 'pass_hint') f.pass_hint_tr = capText(t, 'title');
             else f.tags_tr[k] = capText(t, 'tag');
         });
         for (const f of batch) {

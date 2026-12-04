@@ -344,7 +344,7 @@ export async function renderSettings() {
 
     const langHtml = `
         <label>생성 언어</label>
-        <select id="stff_s_lang">${langOptions(s.language, '사이트 기본 언어 (AO3 영어 · LOFTER 중국어 · 포스타입 한국어 · pixiv 일본어 · 조아라 한국어)', 'native')}</select>
+        <select id="stff_s_lang">${langOptions(s.language, '사이트 기본 언어 (AO3 영어 · LOFTER 중국어 · 포스타입 한국어 · pixiv 일본어 · 조아라 한국어 · pictBLand 일본어)', 'native')}</select>
         <input type="text" id="stff_s_langcustom" class="${s.language === 'custom' ? '' : 'stff-hide'}" maxlength="60" placeholder="언어 이름 (예: 스페인어, Español)" value="${esc(s.customLanguage)}">
         <p class="stff-hint">목록을 만들 때의 언어예요. 본문과 댓글은 그 작품 목록이 만들어진 언어로 써요.</p>
         <label>번역</label>
@@ -390,14 +390,15 @@ export async function renderSettings() {
         : `<p class="stff-hint">${hasChat() ? '불러오는 중이에요.' : '채팅을 열면 이 채팅에서 참고할 월드 인포를 고를 수 있어요.'}</p>`;
 
     const sz = st ? storeSizes() : null;
-    const dataHtml = sz
+    const dataHtml = (sz
         ? `<p class="stff-hint">이 채팅의 팬픽 데이터: 작품 ${sz.count}편 · 목록 ${fmtBytes(sz.list)} · 본문 ${fmtBytes(sz.works)}. 채팅 파일에는 위치 표시(${fmtBytes(sz.chatFile)})만 남고, 데이터는 실리태번 서버의 사용자 파일(data/사용자/user/files, 이름이 stff-로 시작)에 따로 저장돼요. 그래서 채팅 저장이 무거워지지 않아요.</p>
             <p class="stff-hint">팬픽 창을 열 때 목록만 읽고, 작품의 본문은 그 작품을 열 때 읽어요. 저장할 때는 바뀐 파일만 써요.</p>
             <p class="stff-hint">작품마다 작품 화면의 "내보내기·용량"에서 JSON(다시 가져오기용)이나 Markdown(읽기용)으로 내보낼 수 있고, 목록 위의 <i class="fa-solid fa-file-import"></i> 버튼으로 JSON을 가져와요.</p>
             <p class="stff-hint">서버에 저장하지 못하면 위쪽에 "저장 안 됨 · 다시 저장"이 뜨고, 저장될 때까지 이 기기(브라우저 저장소)에 사본을 남겨 둬요.</p>
-            <p class="stff-hint">채팅을 지워도 팬픽 데이터 파일은 남아요. 채팅을 지우기 전에 여기서 지워 주세요.</p>
+            <p class="stff-hint">채팅을 지워도 팬픽 데이터 파일은 남아요. 채팅을 지우기 전에 여기서 지우거나, 지운 뒤에 아래 "지운 채팅의 팬픽 데이터"에서 정리해 주세요.</p>
             <div class="stff-row"><button data-act="data-delete-all" ${busy ? 'disabled' : ''}><i class="fa-solid fa-trash-can"></i> 이 채팅의 팬픽 데이터 모두 지우기</button></div>`
-        : `<p class="stff-hint">${hasChat() ? '불러오는 중이에요. 잠시 뒤 다시 열어 주세요.' : '채팅을 열면 그 채팅의 팬픽 데이터 크기가 여기에 나와요.'}</p>`;
+        : `<p class="stff-hint">${hasChat() ? '불러오는 중이에요. 잠시 뒤 다시 열어 주세요.' : '채팅을 열면 그 채팅의 팬픽 데이터 크기가 여기에 나와요.'}</p>`)
+        + orphanBoxHtml();
 
     const top = body.scrollTop;
     body.innerHTML = `<div class="stff-settings">
@@ -421,6 +422,60 @@ export async function renderSettings() {
     if (!memBox) return;
     const mem = await memoryListHtml();
     if (!stale() && memBox.isConnected) memBox.innerHTML = mem;
+}
+
+// ---- 지운 채팅의 팬픽 데이터 (저장·백업) -----------------------------------------------------
+function orphanItemHtml(it, picked) {
+    const date = it.mtime ? new Date(it.mtime).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const who = it.owner ? `${it.owner.name}${it.owner.gone ? ' (없는 캐릭터)' : ''}` : '';
+    const titles = it.titles.length ? `${it.titles.slice(0, 3).join(' · ')}${it.titles.length > 3 ? ` 외 ${it.titles.length - 3}편` : ''}` : '';
+    return `<label class="stff-check"><input type="checkbox" class="stff-orphan-pick" data-id="${esc(it.id)}" ${picked ? 'checked' : ''}><span>
+        <b>${esc(it.chat || '(채팅 이름을 알 수 없음)')}</b>${who ? ` <small>${esc(who)}</small>` : ''}
+        <span class="stff-pre-preview">작품 ${it.count}편 · 파일 ${it.files.length}개 · ${fmtBytes(it.bytes)}${date ? ` · 마지막 저장 ${esc(date)}` : ''}</span>
+        ${titles ? `<span class="stff-pre-preview">${esc(titles)}</span>` : ''}
+    </span></label>`;
+}
+
+/** Label of the delete button: how many of the data found are picked. */
+export function orphanDeleteLabel() {
+    const o = ui.orphan;
+    const n = o?.items?.filter(x => o.picked.has(x.id)).length ?? 0;
+    return { n, html: `<i class="fa-solid fa-trash-can"></i> 고른 데이터 지우기 (${n}개)` };
+}
+
+function orphanBoxHtml() {
+    const o = ui.orphan;
+    const working = o?.state === 'scanning' || o?.state === 'deleting';
+    let result = '';
+    if (working) result = `<p class="stff-hint" role="status"><i class="fa-solid fa-spinner fa-spin"></i> ${esc(o.step)}…</p>`;
+    else if (o?.state === 'error') result = `<p class="stff-hint" role="status">${esc(o.error)}</p>`;
+    else if (o?.state === 'done') {
+        const del = orphanDeleteLabel();
+        result = o.items.length
+            ? `<p class="stff-hint" role="status">어느 채팅에서도 쓰지 않는 팬픽 데이터 ${o.items.length}개를 찾았어요. 지울 것만 남기고 체크를 풀어도 돼요.</p>
+                <div class="stff-orphan-list">${o.items.map(it => orphanItemHtml(it, o.picked.has(it.id))).join('')}</div>
+                <div class="stff-row"><button data-act="orphan-delete" ${del.n ? '' : 'disabled'}>${del.html}</button></div>`
+            : '<p class="stff-hint" role="status">정리할 데이터가 없어요.</p>';
+        if (o.recent) result += `<p class="stff-hint">최근 10분 안에 바뀐 데이터 ${o.recent}개는 다른 탭이나 기기에서 지금 만들고 있는 것일 수도 있어서 이번에는 뺐어요. 잠시 뒤에 다시 찾아 주세요.</p>`;
+    }
+    return `<div class="stff-subhead">지운 채팅의 팬픽 데이터</div>
+        <p class="stff-hint">채팅을 지운 뒤 서버에 남은 팬픽 데이터를 찾아요. 어느 채팅이 쓰는지는 채팅 파일 안의 위치 표시로 확인해서, 이름을 바꾼 채팅·캐릭터, 아직 열지 않은 브랜치·체크포인트·복사한 채팅이 쓰는 데이터는 찾지 않아요. 캐릭터를 지울 때 채팅 파일을 남겨 뒀다면 그 채팅들의 데이터도 찾지 않아요.</p>
+        <p class="stff-hint">서버가 모든 채팅과 파일을 훑어봐서 시간이 조금 걸릴 수 있어요.</p>
+        <div class="stff-row"><button data-act="orphan-scan" ${working ? 'disabled' : ''}><i class="fa-solid fa-magnifying-glass"></i> ${o?.state === 'done' ? '다시 찾기' : '찾기'}</button></div>
+        <div id="stff_orphan">${result}</div>`;
+}
+
+/** Redraws only the result of 지운 채팅의 팬픽 데이터 and its 찾기 button (the rest of the settings keeps its focus). */
+export function renderOrphanBox() {
+    const box = $id('stff_orphan');
+    if (!box) return;
+    const sec = box.parentElement;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = orphanBoxHtml();
+    box.replaceWith(tmp.querySelector('#stff_orphan'));
+    const btn = sec?.querySelector('[data-act="orphan-scan"]');
+    const fresh = tmp.querySelector('[data-act="orphan-scan"]');
+    if (btn && fresh) { btn.disabled = fresh.disabled; btn.innerHTML = fresh.innerHTML; }
 }
 
 export function rerenderSettingsKeepScroll() {
@@ -696,6 +751,21 @@ export async function textBox(title, text) {
         if (c.callGenericPopup && c.POPUP_TYPE) { await c.callGenericPopup(html, c.POPUP_TYPE.TEXT, '', { wide: true, large: true }); return; }
     } catch { /* fall through */ }
     window.alert(text);
+}
+
+/** Reading view: `html` (already escaped) in SillyTavern's large popup, scrolled inside it (made for phones). */
+export async function readBox(title, html) {
+    const c = ctx();
+    const body = `<h3>${esc(title)}</h3><div class="stff-read">${html}</div>`;
+    try {
+        if (c.callGenericPopup && c.POPUP_TYPE) {
+            await c.callGenericPopup(body, c.POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true, leftAlign: true });
+            return;
+        }
+    } catch { /* fall through */ }
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    window.alert(tmp.innerText);
 }
 
 async function inputBox(title, text, value) {

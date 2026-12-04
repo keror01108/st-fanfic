@@ -77,20 +77,42 @@ const fakeFetch = async (url, init = {}) => {
     if (path === '/api/files/delete') {
         const name = String(body.path).replace(/^user\/files\//, '');
         server.deleteCalls.push(name);
-        if (!server.deleteOk) return reply(500);
+        if (!server.deleteOk || server.failDelete?.has(name)) return reply(500);
         if (!server.files.has(name)) return reply(404);
         server.files.delete(name);
         return reply(200);
     }
     if (path.startsWith('/user/files/')) {
         const name = decodeURIComponent(path.slice('/user/files/'.length));
-        if (!server.files.has(name)) return reply(404);
+        if (!server.files.has(name) || server.unreadable?.has(name)) return reply(404);   // unreadable: there, but 404 for now
         const text = server.files.get(name);
         return Promise.resolve({ ok: true, status: 200, text: async () => text });
     }
     if (path === '/api/characters/chats') {
+        if (server.noFolder?.includes(body.avatar_url)) return reply(200, { error: true });   // that character has no chats folder
+        if (body.metadata) return reply(200, (server.looseMeta?.[body.avatar_url] ?? []).map(([id, meta]) => ({ file_name: `${id}.jsonl`, chat_metadata: meta })));
         const list = server.chatsOf?.[body.avatar_url] ?? server.chats;
         return reply(200, list.map(id => ({ file_name: `${id}.jsonl` })));
+    }
+    // every chat on the server with its metadata (server.allChats: [{ avatar | group, id, meta }])
+    if (path === '/api/chats/recent') {
+        if (server.recentFails) return reply(500);
+        return reply(200, (server.allChats ?? []).map(c => ({ file_name: `${c.id}.jsonl`, avatar: c.avatar, group: c.group, chat_metadata: c.meta })));
+    }
+    // Data Maid: the user files no chat attachment uses (all of ours), and chats of deleted characters
+    if (path === '/api/data-maid/report') {
+        server.maidTokens = (server.maidTokens ?? 0) + 1;
+        const files = [...server.files.keys()].map(name => ({ name, hash: 'h', size: server.files.get(name).length, mtime: server.fileTimes?.get(name) ?? 1e12 }));   // written long ago unless a test says otherwise
+        const text = JSON.stringify({ report: { files, chats: server.looseChats ?? [], groupChats: (server.looseGroupChats ?? []).map(([id]) => ({ name: `${id}.jsonl` })) }, token: `t${server.maidTokens}` });
+        return { ok: true, status: 200, headers: { get: k => (k === 'Date' ? new Date().toUTCString() : null) }, text: async () => text, json: async () => JSON.parse(text) };
+    }
+    if (path === '/api/chats/group/get') {
+        const c = (server.looseGroupChats ?? []).find(([id]) => id === body.id);
+        return reply(200, c ? [{ chat_metadata: c[1] }, { name: 'A', mes: 'hi' }] : []);
+    }
+    if (path === '/api/data-maid/finalize') {
+        (server.maidFinalized ??= []).push(body.token);
+        return reply(204);
     }
     if (path === '/api/backends/chat-completions/generate') {
         server.requests.push(body);
@@ -2103,6 +2125,381 @@ await test('limits set in 0.9.0 (one kind each already) are not spread to other 
     const m = settings().limits;
     assert.deepEqual([m.cardDesc, m.title, m.relationships, m.characters, m.partTr], [0, 0, undefined, undefined, undefined]);
 });
+
+// ---- pictBLand: passwords ----------------------------------------------------------------------------------
+await test('pictBLand lists ask for passwords; 70% of each list is locked, never one without a password', async () => {
+    freshSettings();
+    await freshChat('chat-locks');
+    const fics = Array.from({ length: 12 }, (_, i) => ({ ...FIC, title: `P${i}`, password: i === 11 ? '' : `pw${i}`, password_alts: i === 0 ? ['비번0', 'パス0', 'pw0'] : [], pass_hint: `ヒント${i}` }));
+    {
+        server.requests = [];
+        server.replies = [JSON.stringify({ fandom: 'F', fics })];
+        ui.selSite = 'pictbland'; ui.selMode = 'real'; ui.topicText = '';
+        await generate.generateList();
+        server.replies = [JSON.stringify({ fandom: 'F', fics: [{ ...FIC, title: 'A', password: 'x' }] })];
+        ui.selSite = 'ao3';
+        await generate.generateList();
+    }
+    const asked = (i) => server.requests[i].messages.map(m => m.content).join('\n');
+    assert.ok(asked(0).includes('PASSWORDS:') && asked(0).includes('nmmn'), 'the pictBLand guide and the password rule are sent');
+    assert.ok(asked(0).includes('"password_alts"') && asked(0).includes('language of the story'), 'answers in other languages are asked for');
+    assert.ok(!asked(1).includes('PASSWORDS:'), 'not for other sites');
+    const list = store.getChatStore().lists.pictbland;
+    assert.equal(list.length, 12);
+    assert.equal(list.filter(f => f.lock).length, 8, 'of the 11 with a password, 70% (rounded) are locked');
+    assert.ok(list.every(f => !f.lock || f.password), 'a work without a password is never locked');
+    assert.equal(list.find(f => f.title === 'P11').lock, false);
+    assert.equal(list[0].pass_hint, 'ヒント0');
+    assert.deepEqual(list[0].password_alts, ['비번0', 'パス0'], 'the password itself is not repeated among the others');
+    assert.ok(store.getChatStore().lists.ao3.every(f => !f.lock && !('password' in f)), 'other sites have no password at all');
+    // the lock and what the reader did are kept in the list file
+    list[0].lock = true;
+    list[0].unlocked = true;
+    await store.saveChatStoreNow();
+    const saved = fileJson(`stff-${pointer().store}.json`).lists.pictbland[0];
+    assert.deepEqual([saved.lock, saved.unlocked, saved.password, saved.pass_hint], [true, true, 'pw0', 'ヒント0']);
+    server.replies = [];
+});
+
+await test('a password is matched without minding full/half width, case or spaces', () => {
+    const f = { password: 'Sera0214' };
+    assert.ok(store.passwordMatches(f, 'sera0214'));
+    assert.ok(store.passwordMatches(f, ' ＳＥＲＡ０２１４ '));
+    assert.ok(!store.passwordMatches(f, 'sera021'));
+    assert.ok(!store.passwordMatches({ password: 'もり' }, 'モリ'), 'kana stay as they are');
+    assert.ok(!store.passwordMatches({ password: '' }, ''), 'no password, nothing opens');
+    // the same answer in the chat's or the listing's language
+    const g = { password: 'mori', password_alts: ['숲', '森', 'もり'] };
+    assert.ok(['MORI', '숲', ' 숲 ', '森', 'もり'].every(t => store.passwordMatches(g, t)));
+    assert.ok(!store.passwordMatches(g, '바다') && !store.passwordMatches(g, ''), 'an empty answer never opens it');
+    assert.ok(store.isLocked({ lock: true, password: 'a' }) && !store.isLocked({ lock: true, password: 'a', unlocked: true }));
+});
+
+await test('a password hint is translated with the listing', async () => {
+    freshSettings({ translateTo: 'Korean', translateConn: 'api:mock' });
+    await freshChat('chat-hint-tr');
+    server.replies = [
+        JSON.stringify({ fandom: 'F', fics: [{ ...FIC, title: 'T', summary: 'S', tags: ['A'], password: 'x', pass_hint: '右の誕生日4桁' }] }),
+        (body) => {
+            const items = JSON.parse(body.messages.at(-1).content.slice(body.messages.at(-1).content.lastIndexOf('{"items":'))).items;
+            return JSON.stringify({ items: items.map(x => ({ id: x.id, text: `번역:${x.text}` })) });
+        },
+    ];
+    ui.selSite = 'pictbland'; ui.selMode = 'work'; ui.topicText = '';
+    await generate.generateList();
+    const f = store.getChatStore().lists.pictbland[0];
+    assert.deepEqual([f.pass_hint_tr, f.trLang], ['번역:右の誕生日4桁', 'Korean']);
+    server.replies = [];
+});
+
+await test('the listing editor changes the password and hint; an emptied password unlocks the work', () => {
+    const f = store.normFic({ ...FIC, password: 'abc', password_alts: ['에이비씨'], pass_hint: 'h', lock: true }, 'pictbland', 'real', 'Japanese', '', { limited: false });
+    assert.equal(f.lock, true);
+    const d = store.listingDraft(f);
+    assert.deepEqual([d.password, d.password_alts, d.pass_hint], ['abc', '에이비씨', 'h']);
+    assert.equal(store.editListing(f, { ...d, password_alts: '에이비씨, エービーシー' }), '');
+    assert.deepEqual(f.password_alts, ['에이비씨', 'エービーシー']);
+    assert.ok(store.passwordMatches(f, 'エービーシー'));
+    assert.equal(store.editListing(f, { ...d, pass_hint: '新しいヒント' }), '');
+    assert.deepEqual([f.password, f.pass_hint, f.lock], ['abc', '新しいヒント', true]);
+    store.editListing(f, { ...store.listingDraft(f), password: '' });
+    assert.equal(f.lock, false);
+    assert.ok(!('password' in store.listingDraft(store.normFic(FIC, 'ao3', 'work', 'English', ''))), 'other sites have no such fields');
+});
+
+// ---- data of deleted chats (저장·백업 → 지운 채팅의 팬픽 데이터) ------------------------------------------------
+/** A chat of Seraphina with one work in it; returns its pointer. */
+async function chatWithData(id, title) {
+    const st = await freshChat(id);
+    st.lists.ao3 = [ficWithText(title)];
+    assert.equal(await store.saveChatStoreNow(), true);
+    return structuredClone(pointer());
+}
+const filesOf = (storeId) => [...server.files.keys()].filter(n => n === `stff-${storeId}.json` || n.startsWith(`stff-${storeId}-`));
+async function orphanCase(fn) {
+    const saved = { files: server.files, chatsOf: server.chatsOf };
+    Object.assign(server, { files: new Map(), chats: [], chatsOf: undefined, allChats: [], looseChats: [], looseGroupChats: [], looseMeta: {}, noFolder: [], fileTimes: new Map(), recentFails: false, unreadable: new Set() });
+    freshSettings();
+    try { await fn(); } finally { Object.assign(server, saved, { chats: [] }); await freshChat('chat-after-orphans'); }
+}
+
+await test('data of a deleted chat is found and deleted; a renamed chat keeps its data', async () => orphanCase(async () => {
+    const gone = await chatWithData('chat-gone', 'Gone story');
+    const old = await chatWithData('chat-old-name', 'Renamed story');
+    const alive = await chatWithData('chat-alive', 'Alive story');
+    // chat-gone was deleted; chat-old-name was renamed (its file, and the pointer in it, now has another name)
+    server.allChats = [
+        { avatar: 'sera.png', id: 'chat-new-name', meta: { st_fanfic: old } },
+        { avatar: 'sera.png', id: 'chat-alive', meta: { st_fanfic: alive } },
+        { avatar: 'sera.png', id: 'chat-elsewhere', meta: {} },
+    ];
+    server.chats = ['chat-new-name', 'chat-alive', 'chat-elsewhere'];
+    await freshChat('chat-elsewhere');
+    const steps = [];
+    const r = await store.findOrphanData(s => steps.push(s));
+    assert.deepEqual(r.items.map(x => x.id), [gone.store], 'only the deleted chat\'s data');
+    const it = r.items[0];
+    assert.equal(it.chat, 'chat-gone');
+    assert.deepEqual(it.owner, { name: 'Seraphina', gone: false });
+    assert.deepEqual([it.count, it.titles], [1, ['Gone story']]);
+    assert.deepEqual(it.files.sort(), filesOf(gone.store).sort());
+    assert.ok(it.bytes > 0 && steps.length >= 2);
+    assert.ok(server.maidFinalized?.includes(`t${server.maidTokens}`), 'the Data Maid report is let go');
+    const before = { old: filesOf(old.store), alive: filesOf(alive.store) };
+    const d = await store.deleteOrphanData(r.items);
+    assert.deepEqual([d.done, d.stayed, d.failed], [[gone.store], [], 0]);
+    assert.deepEqual(filesOf(gone.store), [], 'every file of it is gone');
+    assert.deepEqual(filesOf(old.store), before.old, 'the renamed chat\'s data is untouched');
+    assert.deepEqual(filesOf(alive.store), before.alive);
+}));
+
+await test('data still named by another chat\'s data (a branch copy not finished) is never offered', async () => orphanCase(async () => {
+    const orig = await chatWithData('chat-orig', 'Shared');
+    const fic = fileJson(`stff-${orig.store}.json`).lists.ao3[0];
+    const lone = await chatWithData('chat-lone', 'Lone');
+    // a branch whose work file could not be copied: its list still names the original's work file
+    server.files.set('stff-brancha.json', JSON.stringify({ ownerKey: 'c:sera.png|chat-ba', lists: { ao3: [{ ...fic }] } }));
+    // a branch whose chapter could not be copied: its own work file names the original's chapter file
+    server.files.set('stff-branchb.json', JSON.stringify({ ownerKey: 'c:sera.png|chat-bb', lists: { ao3: [{ ...fic, workFile: `stff-branchb-${fic.id}.json` }] } }));
+    server.files.set(`stff-branchb-${fic.id}.json`, JSON.stringify({ work: { chapterFiles: [`stff-${orig.store}-${fic.id}-0.json`] } }));
+    server.chats = ['chat-ba', 'chat-bb'];
+    server.allChats = [
+        { avatar: 'sera.png', id: 'chat-ba', meta: { st_fanfic: { store: 'brancha' } } },
+        { avatar: 'sera.png', id: 'chat-bb', meta: { st_fanfic: { store: 'branchb' } } },
+    ];
+    await freshChat('chat-ba', { st_fanfic: { store: 'brancha', owner: 'chat-ba', ownerKey: 'c:sera.png|chat-ba' } });
+    let r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id), [lone.store], 'the original stays while the first branch names its work file');
+    server.allChats.shift();
+    server.files.delete('stff-brancha.json');
+    await freshChat('chat-somewhere');
+    r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id), [lone.store], 'and while the second names one of its chapters');
+    server.files.set(`stff-branchb-${fic.id}.json`, JSON.stringify({ work: { chapterFiles: [`stff-branchb-${fic.id}-0.json`] } }));
+    r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id).sort(), [lone.store, orig.store].sort(), 'once nothing names it, it is offered');
+}));
+
+await test('data changed a moment ago, data whose chat is still there and chats of a deleted character are left alone', async () => orphanCase(async () => {
+    const fresh = await chatWithData('chat-fresh', 'Fresh');
+    const lost = await chatWithData('chat-lost-pointer', 'Lost pointer');
+    const left = await chatWithData('chat-left-behind', 'Left behind');
+    const gone = await chatWithData('chat-char-gone', 'Character gone');
+    const grouped = await chatWithData('chat-group-left', 'Group chat left behind');
+    // fresh: its chat was deleted, but a file of it changed just now (another device may be making it)
+    server.fileTimes.set(`stff-${fresh.store}.json`, Date.now() - 1000);
+    // lost: its chat is still on the server, but no chat file points to it any more
+    server.chats = ['chat-lost-pointer'];
+    // left / gone: their character was deleted; left's chats are still on the server (Data Maid lists them), gone's are not
+    for (const p of [left, gone]) fileJson(`stff-${p.store}.json`);
+    const relist = (p, avatar) => {
+        const file = fileJson(`stff-${p.store}.json`);
+        server.files.set(`stff-${p.store}.json`, JSON.stringify({ ...file, ownerKey: `c:${avatar}|${p.owner}` }));
+    };
+    relist(left, 'oldone.png');
+    relist(gone, 'nobody.png');
+    server.looseChats = [{ name: 'chat-left-behind.jsonl', parent: 'oldone' }];
+    server.looseMeta = { 'oldone.png': [['chat-left-behind', { st_fanfic: left }]] };
+    server.noFolder = ['nobody.png'];
+    // a group chat file no group lists any more
+    server.looseGroupChats = [['grp-chat-1', { st_fanfic: grouped }]];
+    await freshChat('chat-elsewhere');
+    const r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id), [gone.store]);
+    assert.equal(r.recent, 1, 'the fresh one is counted as left for later');
+    assert.deepEqual(r.items[0].owner, { name: 'nobody', gone: true });
+}));
+
+await test('before deleting, the chats are asked again; nothing is deleted when they can\'t be read', async () => orphanCase(async () => {
+    const a = await chatWithData('chat-a', 'A');
+    const b = await chatWithData('chat-b', 'B');
+    server.chats = [];
+    await freshChat('chat-elsewhere');
+    const r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id).sort(), [a.store, b.store].sort());
+    // chat-a came back meanwhile (restored or imported): its data stays
+    server.allChats = [{ avatar: 'sera.png', id: 'chat-a', meta: { st_fanfic: a } }];
+    const d = await store.deleteOrphanData(r.items);
+    assert.deepEqual([d.done, d.stayed], [[b.store], [a.store]]);
+    assert.ok(filesOf(a.store).length > 0 && filesOf(b.store).length === 0);
+    server.recentFails = true;
+    await assert.rejects(store.findOrphanData());
+    await assert.rejects(store.deleteOrphanData(r.items));
+    assert.ok(filesOf(a.store).length > 0, 'still there');
+}));
+
+await test('data a finished task left in memory is offered once its chat is gone; a running one\'s is not', async () => orphanCase(async () => {
+    const p = await chatWithData('chat-task', 'Made by a task');
+    const h = store.dataHandle();   // what a task keeps of its chat
+    assert.equal(h.storeId, p.store);
+    await freshChat('chat-next');
+    let r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id), [p.store], 'saved with its pointer: deleted chat, deleted data');
+    r = await store.findOrphanData(undefined, 'c:sera.png|chat-task');
+    assert.deepEqual(r.items, [], 'while a task still runs for it, it is left alone');
+    const d = await store.deleteOrphanData([{ id: p.store, files: filesOf(p.store) }], 'c:sera.png|chat-task');
+    assert.deepEqual([d.done, d.stayed], [[], [p.store]]);
+}));
+
+await test('data kept because its own chat is still there keeps what it names too (and so on)', async () => orphanCase(async () => {
+    const a = await chatWithData('chat-a-gone', 'Original');
+    const fic = fileJson(`stff-${a.store}.json`).lists.ao3[0];
+    const c = await chatWithData('chat-c-gone', 'Grand original');
+    const cfic = fileJson(`stff-${c.store}.json`).lists.ao3[0];
+    // B: no chat file points to it, but its chat is still there; one work's own file names A's chapter
+    server.files.set('stff-bbranch.json', JSON.stringify({ ownerKey: 'c:sera.png|chat-b', lists: { ao3: [{ ...fic, workFile: `stff-bbranch-${fic.id}.json` }] } }));
+    server.files.set(`stff-bbranch-${fic.id}.json`, JSON.stringify({ work: { chapterFiles: [`stff-${a.store}-${fic.id}-0.json`] } }));
+    // and A (kept for B) names C's work file: C stays as well
+    const alist = fileJson(`stff-${a.store}.json`);
+    alist.lists.ao3.push({ ...cfic });
+    server.files.set(`stff-${a.store}.json`, JSON.stringify(alist));
+    server.chats = ['chat-b'];
+    await freshChat('chat-elsewhere');
+    const r = await store.findOrphanData();
+    assert.deepEqual(r.items, [], 'neither B, nor A that B names, nor C that A names');
+    server.chats = [];
+    // B written a moment ago (being made in another tab or device): it stays for now, and so does what it names
+    server.fileTimes.set('stff-bbranch.json', Date.now() - 1000);
+    const r1 = await store.findOrphanData();
+    assert.deepEqual([r1.items, r1.recent], [[], 1]);
+    server.fileTimes.delete('stff-bbranch.json');
+    const r2 = await store.findOrphanData();
+    assert.deepEqual(r2.items.map(x => x.id).sort(), ['bbranch', a.store, c.store].sort(), 'once B\'s chat is gone too, all three go');
+}));
+
+await test('right before deleting, everything is checked again', async () => orphanCase(async () => {
+    const a = await chatWithData('chat-a', 'Named by a new branch');
+    const fic = fileJson(`stff-${a.store}.json`).lists.ao3[0];
+    const d = await chatWithData('chat-d', 'Pointed by a group chat file');
+    const e = await chatWithData('chat-e', 'Written meanwhile');
+    const g = await chatWithData('chat-g', 'Untouched');
+    server.chats = [];
+    await freshChat('chat-elsewhere');
+    const r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id).sort(), [a.store, d.store, e.store, g.store].sort());
+    // after the list was shown: a branch restored with a pointer, naming A's work file; a group chat file pointing
+    // to D; a file of E written again (long enough ago not to count as "a moment ago")
+    server.files.set('stff-restored.json', JSON.stringify({ ownerKey: 'c:sera.png|chat-r', lists: { ao3: [{ ...fic }] } }));
+    server.allChats = [{ avatar: 'sera.png', id: 'chat-r', meta: { st_fanfic: { store: 'restored' } } }];
+    server.looseGroupChats = [['grp-1', { st_fanfic: d }]];
+    server.fileTimes.set(`stff-${e.store}.json`, 1e12 + 60_000);
+    const before = { a: filesOf(a.store), d: filesOf(d.store), e: filesOf(e.store) };
+    // a save of the same data in another tab of this browser waits for the delete: the same locks are held
+    const held = [];
+    const realNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', { value: { locks: { request: async (name, fn) => { held.push(name); try { return await fn(); } finally { held.push(`-${name}`); } } } }, configurable: true, writable: true });
+    let out;
+    try { out = await store.deleteOrphanData(r.items); } finally { Object.defineProperty(globalThis, 'navigator', { value: realNav, configurable: true, writable: true }); }
+    assert.deepEqual(out.done, [g.store], 'only the one nothing happened to');
+    assert.deepEqual(out.stayed.sort(), [a.store, d.store, e.store].sort());
+    assert.deepEqual([filesOf(a.store), filesOf(d.store), filesOf(e.store)], [before.a, before.d, before.e], 'their files are all still there');
+    assert.deepEqual(filesOf(g.store), []);
+    assert.deepEqual(out.left.map(x => x.id), [e.store], 'E is offered again (as it is now); A and D are in use');
+    for (const id of [a.store, d.store, e.store, g.store]) assert.ok(held.includes(`st_fanfic_save:${id}`), 'each one\'s save lock is held');
+    assert.ok(held.indexOf(`-st_fanfic_save:${g.store}`) > held.indexOf(`st_fanfic_save:${g.store}`));
+}));
+
+await test('data the user leaves (unchecked or changed) keeps what it names when the rest is deleted', async () => orphanCase(async () => {
+    // A and its branch B (copy not finished: B's own work file names A's chapter); both chats deleted
+    const a = await chatWithData('chat-a', 'Original');
+    const fic = fileJson(`stff-${a.store}.json`).lists.ao3[0];
+    const chapterA = `stff-${a.store}-${fic.id}-0.json`;
+    server.files.set('stff-bbranch.json', JSON.stringify({ ownerKey: 'c:sera.png|chat-b', lists: { ao3: [{ ...fic, workFile: `stff-bbranch-${fic.id}.json` }] } }));
+    server.files.set(`stff-bbranch-${fic.id}.json`, JSON.stringify({ work: { chapterFiles: [chapterA] } }));
+    server.chats = [];
+    await freshChat('chat-elsewhere');
+    const r = await store.findOrphanData();
+    const byId = new Map(r.items.map(x => [x.id, x]));
+    assert.deepEqual([...byId.keys()].sort(), ['bbranch', a.store].sort(), 'both are offered');
+    const before = filesOf(a.store);
+    // B unchecked, A picked: A's chapter is B's text, so A stays whole
+    let out = await store.deleteOrphanData([byId.get(a.store)]);
+    assert.deepEqual([out.done, out.stayed], [[], [a.store]]);
+    assert.deepEqual(filesOf(a.store), before);
+    assert.ok(server.files.has(chapterA));
+    assert.deepEqual(out.left.map(x => x.id).sort(), ['bbranch', a.store].sort(), 'both still offered');
+    // both picked, but B written since it was shown: B stays, and so does A
+    server.fileTimes.set('stff-bbranch.json', 1e12 + 60_000);
+    out = await store.deleteOrphanData([byId.get(a.store), byId.get('bbranch')]);
+    assert.deepEqual([out.done, out.stayed.sort()], [[], ['bbranch', a.store].sort()]);
+    assert.ok(server.files.has(chapterA));
+    // both picked, as they are now: both go
+    const now = new Map((await store.findOrphanData()).items.map(x => [x.id, x]));
+    out = await store.deleteOrphanData([now.get(a.store), now.get('bbranch')]);
+    assert.deepEqual(out.done.sort(), ['bbranch', a.store].sort());
+    assert.deepEqual([filesOf(a.store), filesOf('bbranch')], [[], []]);
+}));
+
+await test('a file of data in use that is there but can\'t be read stops everything: nothing is offered or deleted', async () => orphanCase(async () => {
+    const a = await chatWithData('chat-a', 'Original');
+    const fic = fileJson(`stff-${a.store}.json`).lists.ao3[0];
+    // B is in use (a chat points to it); its own work file names A's chapter
+    server.files.set('stff-bbranch.json', JSON.stringify({ ownerKey: 'c:sera.png|chat-b', lists: { ao3: [{ ...fic, workFile: `stff-bbranch-${fic.id}.json` }] } }));
+    server.files.set(`stff-bbranch-${fic.id}.json`, JSON.stringify({ work: { chapterFiles: [`stff-${a.store}-${fic.id}-0.json`] } }));
+    server.allChats = [{ avatar: 'sera.png', id: 'chat-b', meta: { st_fanfic: { store: 'bbranch' } } }];
+    server.chats = ['chat-b'];
+    await freshChat('chat-elsewhere');
+    assert.deepEqual((await store.findOrphanData()).items, [], 'read as it should: A is B\'s');
+    const g = await chatWithData('chat-g', 'Really gone');
+    server.chats = ['chat-b'];
+    await freshChat('chat-elsewhere');
+    const r = await store.findOrphanData();
+    assert.deepEqual(r.items.map(x => x.id), [g.store]);
+    // B's work file answers 404 for a moment
+    server.unreadable.add(`stff-bbranch-${fic.id}.json`);
+    await assert.rejects(store.findOrphanData(), /읽지 못해서/);
+    const before = [...server.files.keys()].sort();
+    await assert.rejects(store.deleteOrphanData([...r.items, { id: a.store, files: filesOf(a.store), mtime: 1e12 }]), /읽지 못해서/);
+    assert.deepEqual([...server.files.keys()].sort(), before, 'nothing deleted, not even the data nothing names');
+    // the same for a list file of data in use
+    server.unreadable = new Set(['stff-bbranch.json']);
+    await assert.rejects(store.findOrphanData(), /읽지 못해서/);
+    server.unreadable = new Set();
+    assert.deepEqual((await store.findOrphanData()).items.map(x => x.id), [g.store], 'readable again: as before');
+}));
+
+await test('after a delete that failed in part, the list shows what is left, and trying again deletes it', async () => orphanCase(async () => {
+    const a = await chatWithData('chat-a', 'Half gone');
+    await freshChat('chat-elsewhere');
+    for (const [k, n] of filesOf(a.store).entries()) server.fileTimes.set(n, 1e12 + (n.split('-').length === 3 ? 5 : k));
+    const r = await store.findOrphanData();
+    const it = r.items[0];
+    assert.equal(it.files.length, 3, 'list, work and chapter');
+    const fic = fileJson(`stff-${a.store}.json`).lists.ao3[0];
+    const chapter = `stff-${a.store}-${fic.id}-0.json`;
+    assert.equal(it.mtime, 1e12 + 5, 'the newest file is the work\'s own one');
+    server.failDelete = new Set([chapter]);
+    let out;
+    try { out = await store.deleteOrphanData([it]); } finally { server.failDelete = null; }
+    assert.deepEqual([out.done, out.partial, out.removed, out.failed], [[], [a.store], 1, 1]);
+    const left = out.left.find(x => x.id === a.store);
+    assert.deepEqual(left.files.sort(), filesOf(a.store).sort(), 'the list shows the files that are really left');
+    assert.equal(left.bytes, server.files.get(chapter).length + server.files.get(`stff-${a.store}.json`).length);
+    // the server lets go again: picked as it is shown now, it goes
+    out = await store.deleteOrphanData([left]);
+    assert.deepEqual(out.done, [a.store]);
+    assert.deepEqual(filesOf(a.store), []);
+}));
+
+await test('pictBLand numbers on the author card are never negative', async () => {
+    const sites = await import('../src/sites.js');
+    for (const author of ['leafy', '米びつ', 'ずきち', 'author_1']) {
+        const html = sites.SITE_END.pictbland({ author, title: 't' });
+        assert.ok(!/<b>-/.test(html), `${author}: ${html.match(/<b>[^<]*<\/b>/g)}`);
+    }
+});
+
+await test('data of the open chat that has no pointer saved yet is never offered', async () => orphanCase(async () => {
+    const st = await freshChat('chat-new');
+    st.fandom = 'Only a fandom name so far';   // no work yet: only the list file
+    // the list and work files are written, but the chat file can't take the pointer (its save fails)
+    server.saveOk = false;
+    await store.saveChatStoreNow();
+    server.saveOk = true;
+    assert.ok([...server.files.keys()].some(n => n.startsWith('stff-')));
+    const r = await store.findOrphanData();
+    assert.deepEqual(r.items, []);
+}));
 
 // ---- report -----------------------------------------------------------------------------------------------------
 let failed = 0;

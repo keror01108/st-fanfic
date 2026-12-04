@@ -156,6 +156,10 @@ function editFicHtml(f) {
         ${input('characters', '등장인물', '쉼표로 구분', '')}
         ${input('series', '시리즈', '', 'fandom')}
         ${input('genre', '장르', '조아라·LOFTER 등에 보여요')}
+        ${'password' in d ? `${input('password', '비밀번호', '잠긴 작품을 열 때 적는 답. 비우면 잠기지 않아요', 'tag')}
+        ${input('password_alts', '다른 언어로 된 답', '쉼표로 구분 · 이렇게 적어도 열려요', '')}
+        ${input('pass_hint', '비밀번호 힌트', '', 'title')}
+        ${'pass_hint_tr' in d ? input('pass_hint_tr', '힌트 번역', '', 'title') : ''}` : ''}
         <label>등급</label>
         <select data-ef="rating">${Object.entries(RATING_TEXT).map(([k, v]) => `<option value="${k}" ${d.rating === k ? 'selected' : ''}>${k} · ${esc(v)}</option>`).join('')}</select>
         <div class="stff-row stff-right">

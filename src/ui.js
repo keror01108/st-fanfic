@@ -7,18 +7,23 @@ import {
     chapterCharsValue,
     chapterOf,
     deleteAllData,
+    deleteOrphanData,
     discardLocalCopy,
     ensureStore,
     ficAlive,
     findFic,
+    findOrphanData,
     flushChatStore,
+    fmtBytes,
     forceSave,
     getChatStore,
     handleIsOpen,
+    isLocked,
     loadWork,
     markChapter,
     newerLocalCopy,
     openHandle,
+    passwordMatches,
     reloadFromServer,
     removeComment,
     removeFics,
@@ -71,13 +76,16 @@ import {
     startEditFic,
     startEditPart,
 } from './ui-edit.js';
-import { fillWorkSection, renderWork, renderWorkLower, scheduleWorkRedraw } from './ui-work.js';
+import { briefReadHtml, fillWorkSection, outlineReadHtml, renderWork, renderWorkLower, scheduleWorkRedraw } from './ui-work.js';
 import {
     confirmBox,
     loadModelsInto,
     memoryListHtml,
     onApiAction,
     onPromptAction,
+    orphanDeleteLabel,
+    readBox,
+    renderOrphanBox,
     renderSettings,
     renderWorldInfo,
     rerenderSettingsKeepScroll,
@@ -534,6 +542,42 @@ async function onWorkAction(act, el) {
             renderWorkLower();
             return;
         }
+        // ---- a locked work (pictBLand) ----
+        case 'w-pass': {
+            const box = $id('stff_pass');
+            const msg = $id('stff_pass_msg');
+            if (!box || !isLocked(f)) return;
+            if (!passwordMatches(f, box.value)) {
+                if (msg) msg.textContent = box.value.trim() ? 'パスワードが違います' : 'パスワードを入力してください';
+                box.focus();
+                box.select();
+                return;
+            }
+            f.unlocked = true;
+            saveChatStoreSoon();
+            renderWork();
+            $id('stff_body').scrollTop = 0;
+            return;
+        }
+        case 'w-pass-show': {
+            const box = $id('stff_pass');
+            if (!box) return;
+            const show = box.type === 'password';
+            box.type = show ? 'text' : 'password';
+            el.textContent = show ? '非表示' : '表示';
+            el.setAttribute('aria-pressed', String(show));
+            return;
+        }
+        case 'w-pass-reveal': {
+            if (!isLocked(f) || !(await confirmBox('비밀번호를 보고 이 작품을 열까요?')) || !stillHere()) return;
+            f.unlocked = true;
+            saveChatStoreSoon();
+            renderWork();
+            $id('stff_body').scrollTop = 0;
+            const alts = (f.password_alts ?? []).filter(Boolean);
+            toastr.info(`비밀번호는 "${esc(f.password)}"였어요.${alts.length ? ` (${alts.map(a => `"${esc(a)}"`).join(', ')}도 돼요)` : ''}`, '', { timeOut: 10000 });
+            return;
+        }
         case 'w-chap':
             ui.openChapter = clampInt(el.dataset.i, 0, w.setup.total - 1, 0);
             renderWork();
@@ -555,6 +599,14 @@ async function onWorkAction(act, el) {
         case 'w-outline':
             if (w.outline.length && (!(await confirmBox('지금 개요를 새로 만든 개요로 바꿀까요?')) || !stillHere())) return;
             await workTask(f, 'outline', '개요 만드는 중', (signal, same) => makeOutline(f, {}, signal, same));
+            return;
+        case 'w-brief-view':
+            if (!w.brief.trim()) return;
+            await readBox(`원작 자료 요약 · ${f.title}`, briefReadHtml(f));
+            return;
+        case 'w-outline-view':
+            if (!w.outline.length) return;
+            await readBox(`개요 · ${f.title}`, outlineReadHtml(f));
             return;
         case 'w-outline-add':
             await workTask(f, 'outline', '개요 만드는 중', (signal, same) => makeOutline(f, { addOne: true }, signal, same));
@@ -661,6 +713,48 @@ async function onClick(e) {
             if (left) toastr.warning(`이 채팅의 팬픽 데이터를 지웠지만, 서버의 파일 ${left}개는 지우지 못했어요 (이름이 stff-로 시작하는 파일). 서버 연결을 확인해 주세요.`, '', { timeOut: 10000 });
             else toastr.success('이 채팅의 팬픽 데이터를 지웠어요.');
             renderAll();
+            return;
+        }
+        case 'orphan-scan': {
+            if (ui.orphan?.state === 'scanning' || ui.orphan?.state === 'deleting') return;
+            const o = { state: 'scanning', step: '확인하는 중' };
+            ui.orphan = o;
+            renderOrphanBox();
+            try {
+                const r = await findOrphanData((step) => { if (ui.orphan === o) { o.step = step; renderOrphanBox(); } }, busy?.chatId ?? null);
+                if (ui.orphan === o) ui.orphan = { state: 'done', items: r.items, recent: r.recent, picked: new Set(r.items.map(x => x.id)) };
+            } catch (err) {
+                if (ui.orphan === o) ui.orphan = { state: 'error', error: `찾지 못했어요: ${err?.message ?? err}` };
+            }
+            renderOrphanBox();
+            return;
+        }
+        case 'orphan-delete': {
+            const o = ui.orphan;
+            if (o?.state !== 'done') return;
+            const items = o.items.filter(x => o.picked.has(x.id));
+            if (!items.length) return;
+            const works = items.reduce((a, x) => a + x.count, 0);
+            const files = items.reduce((a, x) => a + x.files.length, 0);
+            const bytes = items.reduce((a, x) => a + x.bytes, 0);
+            if (!(await confirmBox(`고른 ${items.length}개 채팅의 팬픽 데이터(작품 ${works}편 · 파일 ${files}개 · ${fmtBytes(bytes)})를 서버에서 지울까요? 되돌릴 수 없어요. 지운 채팅을 백업에서 되살려도 이 팬픽 데이터는 돌아오지 않아요.`)) || ui.orphan !== o) return;
+            const d = { ...o, state: 'deleting', step: '지우는 중' };
+            ui.orphan = d;
+            renderOrphanBox();
+            try {
+                const r = await deleteOrphanData(items, busy?.chatId ?? null, (step) => { if (ui.orphan === d) { d.step = step; renderOrphanBox(); } });
+                // the list as the scan right before deleting found it: what changed meanwhile is shown again, not checked
+                // data deleted only in part stays picked (to be tried again); what was left alone for a reason is not
+                const stayed = new Set(r.stayed.filter(id => !r.partial.includes(id)));
+                if (ui.orphan === d) ui.orphan = { state: 'done', items: r.left, recent: r.recent, picked: new Set(r.left.map(x => x.id).filter(id => o.picked.has(id) && !stayed.has(id))) };
+                if (r.failed) toastr.warning(`팬픽 데이터 파일 ${r.removed}개를 지웠지만 ${r.failed}개는 지우지 못했어요. 서버 연결을 확인하고 다시 눌러 주세요.`, '', { timeOut: 10000 });
+                else if (r.done.length) toastr.success(`지운 채팅의 팬픽 데이터 ${r.done.length}개(파일 ${r.removed}개)를 지웠어요.`);
+                if (r.stayed.length > r.partial.length) toastr.info(`${r.stayed.length - r.partial.length}개는 지우지 않았어요. 찾은 뒤에 다시 쓰이거나 바뀌었거나, 남겨 둔 데이터가 아직 그 파일을 써요. 목록을 다시 확인해 주세요.`, '', { timeOut: 12000 });
+            } catch (err) {
+                if (ui.orphan === d) ui.orphan = { ...o, state: 'done' };
+                toastr.error(esc(err?.message ?? err), '지우지 못했어요');
+            }
+            renderOrphanBox();
             return;
         }
         case 'orig': ui.showOriginal = !ui.showOriginal; renderAll(); return;
@@ -885,6 +979,7 @@ function onKeyDown(e) {
     }
     if (e.key !== 'Enter' || e.isComposing) return;
     if (t.dataset?.wjump !== undefined) { e.preventDefault(); jumpToChapter(t); return; }
+    if (t.id === 'stff_pass') { e.preventDefault(); onWorkAction('w-pass', t); return; }
     if (t.id === 'stff_topic') {
         e.preventDefault();
         ui.topicText = t.value;
@@ -1063,6 +1158,13 @@ async function onChange(e) {
     }
     if (t.dataset.wo !== undefined) {
         if (t.type === 'number') { applyOutlineField(t); scheduleWorkRedraw(250); }
+        return;
+    }
+    if (t.classList.contains('stff-orphan-pick')) {
+        const o = ui.orphan;
+        if (o?.picked) { if (t.checked) o.picked.add(t.dataset.id); else o.picked.delete(t.dataset.id); }
+        const btn = $id('stff_orphan')?.querySelector('[data-act="orphan-delete"]');
+        if (btn) { const d = orphanDeleteLabel(); btn.innerHTML = d.html; btn.disabled = !d.n; }
         return;
     }
     if (t.classList.contains('stff-af-kind') || t.classList.contains('stff-af-vxmode')) { syncApiFormKind(t.closest('.stff-api-form')); return; }
